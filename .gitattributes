@@ -1,0 +1,3 @@
+collector/samples/*.json text eol=lf
+collector/tests/fixtures/** text eol=lf
+*.bin -text
