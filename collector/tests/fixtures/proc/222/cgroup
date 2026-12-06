@@ -1,0 +1,2 @@
+2:cpu,cpuacct:/system.slice/demo-worker.service
+1:name=systemd:/system.slice/demo-worker.service

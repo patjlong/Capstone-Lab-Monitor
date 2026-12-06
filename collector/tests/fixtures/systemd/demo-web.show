@@ -1,0 +1,7 @@
+MainPID=111
+Id=demo-web.service
+LoadState=loaded
+ActiveState=active
+ControlGroup=/system.slice/demo-web.service
+ActiveEnterTimestamp=Sat 2026-08-01 12:30:00 UTC
+ActiveEnterTimestampMonotonic=1800000000

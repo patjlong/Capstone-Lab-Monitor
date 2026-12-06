@@ -1,0 +1,7 @@
+MainPID=0
+Id=demo-idle.service
+LoadState=loaded
+ActiveState=inactive
+ControlGroup=
+ActiveEnterTimestamp=
+ActiveEnterTimestampMonotonic=0

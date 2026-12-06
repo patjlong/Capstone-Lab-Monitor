@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "source": "local_systemd_journal",
+  "since_unix_s": 1764500000,
+  "until_unix_s": 1764503600,
+  "requested_boot_ids": [],
+  "record_limit_per_manager": 50,
+  "retention": "unknown",
+  "initiator": "unknown",
+  "managers": {
+    "system": {
+      "service_ids": ["web"],
+      "query_status": "ok",
+      "visibility": "matching_records_visible",
+      "journal_diagnostic": false,
+      "truncated": false,
+      "rejected_candidates": 0,
+      "records": [
+        {"service_id": "web", "boot_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "journal_realtime_us": 1764500000000900, "event": "start_succeeded"},
+        {"service_id": "web", "boot_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "journal_realtime_us": 1764500000000900, "event": "start_succeeded"},
+        {"service_id": "web", "boot_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "journal_realtime_us": 1764500000000100, "event": "start_begun"}
+      ]
+    },
+    "user": {
+      "service_ids": ["exam"],
+      "query_status": "ok",
+      "visibility": "matching_records_visible",
+      "journal_diagnostic": false,
+      "truncated": false,
+      "rejected_candidates": 0,
+      "records": [
+        {"service_id": "exam", "boot_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "journal_realtime_us": 1764500000000800, "event": "start_failed"},
+        {"service_id": "exam", "boot_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "journal_realtime_us": 1764500000000700, "event": "start_begun"}
+      ]
+    }
+  }
+}

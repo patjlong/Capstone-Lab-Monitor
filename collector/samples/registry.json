@@ -1,0 +1,8 @@
+{
+  "host": "Example Lab",
+  "units": [
+    {"id": "web", "team": "Team Heron", "unit": "demo-web.service", "tcp_ports": [8080, 8443]},
+    {"id": "worker", "team": "Team Kestrel", "unit": "demo-worker.service", "tcp_ports": [8080, 9000]},
+    {"id": "idle", "team": "Team Finch", "unit": "demo-idle.service", "tcp_ports": [9443]}
+  ]
+}

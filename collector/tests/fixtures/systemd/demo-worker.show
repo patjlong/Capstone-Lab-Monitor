@@ -1,0 +1,7 @@
+MainPID=222
+Id=demo-worker.service
+LoadState=loaded
+ActiveState=active
+ControlGroup=/system.slice/demo-worker.service
+ActiveEnterTimestamp=Sat 2026-08-01 12:45:00 UTC
+ActiveEnterTimestampMonotonic=2700000000
