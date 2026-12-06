@@ -34,6 +34,6 @@ python3 -B collector/collector.py --sample mixed
 python3 -B collector/collector.py --sample unavailable
 ```
 
-These examples work offline and print invented readings. For classroom use, start with the [server guide](SERVER.md). It links to [snapshot collection](collector/README.md), [start history](start-history/README.md) and [the optional sampler](sampler/README.md).
+These examples print the same invented readings every time. To check your own semester registry, follow the [server guide](SERVER.md) on the authorized Ubuntu account and pass the path to your private candidate file with `--registry`. It links to [snapshot collection](collector/README.md), [start history](start-history/README.md) and [the optional sampler](sampler/README.md).
 
 Keep real semester settings, generated data and board recovery files in a private directory outside this checkout. The firmware guide expects the corrected release under `firmware/` and gives the checks to do before writing to the board.
