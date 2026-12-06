@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import re
+import selectors
 import subprocess
 import sys
 import time
@@ -18,12 +19,19 @@ MAX_SNAPSHOT_BYTES = 8192
 MAX_REGISTRY_BYTES = 8192
 MAX_UNITS = 8
 MAX_PORTS_PER_UNIT = 4
+MAX_TEAMS = 8
+MAX_PORTS_PER_TEAM = 100
 MAX_SAFE_INT = (1 << 53) - 1
 MAX_PROC_BYTES = 1 << 20
 MAX_PROCESS_FDS = 4096
 CPU_SAMPLE_SECONDS = 0.25
 SYSTEMCTL_TIMEOUT_SECONDS = 1
 SYSTEMCTL_PATHS = (Path("/usr/bin/systemctl"), Path("/bin/systemctl"))
+NVIDIA_SMI_PATHS = (Path("/usr/bin/nvidia-smi"), Path("/bin/nvidia-smi"),
+                    Path("/usr/lib/wsl/lib/nvidia-smi"))
+NVIDIA_SMI_TIMEOUT_SECONDS = 1
+MAX_NVIDIA_BYTES = 1024
+GPU_HWMON_DRIVERS = frozenset(("amdgpu", "nouveau", "i915"))
 SYSTEMD_PROPERTIES = (
     "Id", "LoadState", "ActiveState", "ActiveEnterTimestamp",
     "ActiveEnterTimestampMonotonic", "MainPID", "ControlGroup",
@@ -36,6 +44,8 @@ LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_. -]{0,31}")
 UNIT_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,23}")
 UNIT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*(?:@[A-Za-z0-9_.-]+)?\.service")
 DECIMAL = re.compile(r"[0-9]+")
+TEMPERATURE = re.compile(r"-?[0-9]{1,6}")
+PACKAGE_LABEL = re.compile(r"Package id [0-9]+")
 INODE = re.compile(r"[0-9]{1,20}")
 SOCKET_LINK = re.compile(r"socket:\[([1-9][0-9]{0,19})\]")
 UTC_TIMESTAMP = re.compile(r"[A-Za-z]{3} [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} UTC")
@@ -74,11 +84,12 @@ def load_registry(path):
     except (ValueError, RecursionError):
         raise ValueError("registry must be valid JSON with unique keys") from None
 
-    if not isinstance(registry, dict) or registry.keys() != {"host", "units"}:
-        raise ValueError("registry requires exactly host and units")
+    if (not isinstance(registry, dict) or registry.keys() - {"host", "units", "teams"}
+            or "host" not in registry or not ({"units", "teams"} & registry.keys())):
+        raise ValueError("registry requires host and at least one of units or teams")
     if not matches(LABEL, registry["host"]):
         raise ValueError("invalid registry host label")
-    units = registry["units"]
+    units = registry.setdefault("units", [])
     if not isinstance(units, list) or len(units) > MAX_UNITS:
         raise ValueError(f"registry allows at most {MAX_UNITS} units")
 
@@ -105,6 +116,26 @@ def load_registry(path):
             raise ValueError(f"unit {index} requires up to {MAX_PORTS_PER_UNIT} distinct TCP ports")
         ids.add(unit["id"])
         services.add((manager, name))
+
+    teams = registry.get("teams", [])
+    if not isinstance(teams, list) or len(teams) > MAX_TEAMS:
+        raise ValueError(f"registry allows at most {MAX_TEAMS} teams")
+    names = set()
+    assigned_ports = set()
+    for index, team in enumerate(teams, 1):
+        if not isinstance(team, dict) or team.keys() != {"name", "port_first", "port_last"}:
+            raise ValueError(f"team {index} requires name, port_first and port_last")
+        name, first, last = team["name"], team["port_first"], team["port_last"]
+        if not matches(LABEL, name) or name in names:
+            raise ValueError(f"team {index} requires a valid, unique name")
+        if (type(first) is not int or type(last) is not int or not 1 <= first <= last <= 65535
+                or last - first + 1 > MAX_PORTS_PER_TEAM):
+            raise ValueError(f"team {index} requires an inclusive range of at most {MAX_PORTS_PER_TEAM} TCP ports")
+        ports = range(first, last + 1)
+        if not assigned_ports.isdisjoint(ports):
+            raise ValueError(f"team {index} TCP range overlaps another team")
+        names.add(name)
+        assigned_ports.update(ports)
     return registry
 
 
@@ -197,6 +228,68 @@ def read_root_disk():
         "used_bytes": (fs.f_blocks - fs.f_bfree) * fs.f_frsize,
         "available_bytes": fs.f_bavail * fs.f_frsize,
     }
+
+
+def parse_temperature(raw, scale):
+    value = (raw or "").strip()
+    if matches(TEMPERATURE, value):
+        celsius = int(value) / scale
+        if -40 <= celsius <= 150:
+            return celsius
+    return None
+
+
+def read_nvidia_temperature():
+    binary = next((path for path in NVIDIA_SMI_PATHS if path.is_file()), None)
+    if binary is None or os.geteuid() == 0:
+        return None
+    command = [str(binary), "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"]
+    deadline = time.monotonic() + NVIDIA_SMI_TIMEOUT_SECONDS
+    output = bytearray()
+    try:
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, env={"LC_ALL": "C"}) as process:
+            try:
+                with selectors.DefaultSelector() as selector:
+                    selector.register(process.stdout, selectors.EVENT_READ)
+                    while len(output) <= MAX_NVIDIA_BYTES:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0 or not selector.select(remaining):
+                            return None
+                        chunk = os.read(process.stdout.fileno(), MAX_NVIDIA_BYTES + 1 - len(output))
+                        if not chunk:
+                            break
+                        output.extend(chunk)
+                if len(output) > MAX_NVIDIA_BYTES or process.wait(timeout=max(0, deadline - time.monotonic())) != 0:
+                    return None
+                values = (parse_temperature(line, 1) for line in output.decode("ascii").splitlines())
+                return max((value for value in values if value is not None), default=None)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        pass
+    return None
+
+
+def read_temperatures(sysfs):
+    cpu, gpu = [], []
+    for device in (sysfs / "class/hwmon").glob("hwmon[0-9]*"):
+        name = (read_text(device / "name", 128) or "").strip()
+        if name in ("coretemp", "k10temp"):
+            channel = "temp1" if name == "coretemp" else "temp2"
+            label = (read_text(device / f"{channel}_label", 128) or "").strip()
+            package_sensor = matches(PACKAGE_LABEL, label) if name == "coretemp" else label == "Tdie"
+            if package_sensor:
+                cpu.append(parse_temperature(read_text(device / f"{channel}_input", 128), 1000))
+        elif name in GPU_HWMON_DRIVERS:
+            gpu.append(parse_temperature(read_text(device / "temp1_input", 128), 1000))
+    for zone in (sysfs / "class/thermal").glob("thermal_zone[0-9]*"):
+        if (read_text(zone / "type", 128) or "").strip() == "x86_pkg_temp":
+            cpu.append(parse_temperature(read_text(zone / "temp", 128), 1000))
+    cpu_c = max((value for value in cpu if value is not None), default=None)
+    gpu_c = max((value for value in gpu if value is not None), default=None)
+    return {"cpu_c": cpu_c, "gpu_c": read_nvidia_temperature() if gpu_c is None else gpu_c}
 
 
 def read_tcp_listeners(path, address_digits, declared_ports):
@@ -336,7 +429,25 @@ def collect_unit(proc, systemctl, unit, tcp4, tcp6):
     }
 
 
-def collect(registry, proc=Path("/proc")):
+def collect_teams(teams, tcp4, tcp6):
+    families_read = sum(table is not None for table in (tcp4, tcp6))
+    visibility = ("unknown", "partial", "complete")[families_read]
+    listeners = set(tcp4 or {}) | set(tcp6 or {})
+    result = []
+    for team in teams:
+        runs = []
+        for port in range(team["port_first"], team["port_last"] + 1):
+            if port not in listeners:
+                continue
+            if runs and runs[-1][1] == port - 1:
+                runs[-1][1] = port
+            else:
+                runs.append([port, port])
+        result.append(dict(team, observed_tcp=runs, tcp_visibility=visibility))
+    return result
+
+
+def collect(registry, proc=Path("/proc"), sysfs=Path("/sys")):
     first, _ = read_cpu_stat(proc)
     time.sleep(CPU_SAMPLE_SECONDS)
     second, boot = read_cpu_stat(proc)
@@ -344,12 +455,17 @@ def collect(registry, proc=Path("/proc")):
     load = read_load(proc)
     ram = read_ram(proc)
     disk = read_root_disk()
-    declared = {port for unit in registry["units"] for port in unit["tcp_ports"]}
+    configured_units = registry.get("units", [])
+    teams = registry.get("teams", [])
+    declared = {port for unit in configured_units for port in unit["tcp_ports"]}
+    for team in teams:
+        declared.update(range(team["port_first"], team["port_last"] + 1))
     tcp4 = read_tcp_listeners(proc / "self" / "net" / "tcp", 8, declared) if declared else None
     tcp6 = read_tcp_listeners(proc / "self" / "net" / "tcp6", 32, declared) if declared else None
-    systemctl = next((path for path in SYSTEMCTL_PATHS if path.is_file()), None)
-    units = [collect_unit(proc, systemctl, unit, tcp4, tcp6) for unit in registry["units"]]
-    return {
+    systemctl = next((path for path in SYSTEMCTL_PATHS if path.is_file()), None) if configured_units else None
+    units = [collect_unit(proc, systemctl, unit, tcp4, tcp6) for unit in configured_units]
+    temperatures = read_temperatures(sysfs)
+    snapshot = {
         "schema_version": SCHEMA_VERSION,
         "profile": "local",
         "captured_at": int(time.time()),
@@ -361,11 +477,27 @@ def collect(registry, proc=Path("/proc")):
         "ram": ram,
         "root_disk": disk,
         "units": units,
+        "temperatures": temperatures,
     }
+    if "teams" in registry:
+        snapshot["teams"] = collect_teams(teams, tcp4, tcp6)
+        # Keep all team assignments and v1 fields. Trim highest runs from the
+        # most fragmented team first (registry order breaks ties).
+        while len(snapshot_bytes(snapshot)) > MAX_SNAPSHOT_BYTES:
+            team = max(snapshot["teams"], key=lambda item: len(item["observed_tcp"]), default=None)
+            if team is None or not team["observed_tcp"]:
+                break
+            team["observed_tcp"].pop()
+            team["tcp_visibility"] = "partial"
+    return snapshot
+
+
+def snapshot_bytes(snapshot):
+    return (json.dumps(snapshot, ensure_ascii=True, separators=(",", ":"), allow_nan=False) + "\n").encode("ascii")
 
 
 def encode_snapshot(snapshot):
-    payload = (json.dumps(snapshot, ensure_ascii=True, separators=(",", ":"), allow_nan=False) + "\n").encode("ascii")
+    payload = snapshot_bytes(snapshot)
     if len(payload) > MAX_SNAPSHOT_BYTES:
         raise ValueError("snapshot exceeds 8192 bytes")
     return payload
@@ -375,7 +507,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--registry", type=Path, help="operator-maintained registry JSON for local Linux collection")
-    source.add_argument("--sample", choices=("mixed", "unavailable"), help="emit a synthetic snapshot without collecting")
+    source.add_argument("--sample", choices=("mixed", "unavailable", "teams"),
+                        help="emit a synthetic snapshot without collecting")
     args = parser.parse_args()
     try:
         if args.sample:

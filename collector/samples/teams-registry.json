@@ -1,0 +1,11 @@
+{
+  "host": "Demo Host",
+  "teams": [
+    {"name": "Demo Team 1", "port_first": 61000, "port_last": 61099},
+    {"name": "Demo Team 2", "port_first": 61100, "port_last": 61199},
+    {"name": "Demo Team 3", "port_first": 61200, "port_last": 61299},
+    {"name": "Demo Team 4", "port_first": 61300, "port_last": 61399},
+    {"name": "Demo Team 5", "port_first": 61400, "port_last": 61499},
+    {"name": "Demo Team 6", "port_first": 61500, "port_last": 61599}
+  ]
+}

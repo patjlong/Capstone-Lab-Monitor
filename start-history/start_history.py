@@ -53,10 +53,29 @@ def load_registry(path):
     if len(data) > MAX_INPUT_BYTES:
         raise ValueError("registry too large")
     registry = json.loads(data.decode("utf-8"), object_pairs_hook=unique_object)
-    if (not isinstance(registry, dict) or registry.keys() != {"host", "units"}
-            or not matches(LABEL, registry["host"])):
+    if (not isinstance(registry, dict) or registry.keys() - {"host", "units", "teams"}
+            or not ({"units", "teams"} & registry.keys()) or not matches(LABEL, registry.get("host"))):
         raise ValueError("invalid registry")
-    units = registry["units"]
+    # Keep the standalone loader compatible with the collector registry. Team
+    # ranges never become journal filters.
+    teams = registry.get("teams", [])
+    if not isinstance(teams, list) or len(teams) > 8:
+        raise ValueError("invalid teams")
+    names, assigned_ports = set(), set()
+    for team in teams:
+        if not isinstance(team, dict) or team.keys() != {"name", "port_first", "port_last"}:
+            raise ValueError("invalid team entry")
+        name, first, last = team["name"], team["port_first"], team["port_last"]
+        if (not matches(LABEL, name) or name in names or type(first) is not int or type(last) is not int
+                or not 1 <= first <= last <= 65535 or last - first + 1 > 100):
+            raise ValueError("invalid team entry")
+        ports = range(first, last + 1)
+        if not assigned_ports.isdisjoint(ports):
+            raise ValueError("overlapping team ranges")
+        names.add(name)
+        assigned_ports.update(ports)
+
+    units = registry.get("units", [])
     if not isinstance(units, list) or len(units) > 8:
         raise ValueError("invalid units")
     ids, services = set(), set()

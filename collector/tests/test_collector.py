@@ -264,6 +264,7 @@ class SnapshotTests(unittest.TestCase):
         with patch.object(c, "read_text", side_effect=read), \
                 patch.object(c, "SYSTEMCTL_PATHS", (SYSTEMD / "demo-web.show",)), \
                 patch.object(c.subprocess, "run", side_effect=fixture_systemctl) as command, \
+                patch.object(c, "read_temperatures", return_value={"cpu_c": 0.0, "gpu_c": 50.0}), \
                 patch.object(c.time, "sleep") as sleep, patch.object(c.time, "time", return_value=1785589200), \
                 patch.object(c.os, "statvfs", return_value=DISK, create=True), \
                 patch.object(c.os, "scandir") as scandir, \
@@ -273,16 +274,19 @@ class SnapshotTests(unittest.TestCase):
         sleep.assert_called_once_with(0.25)
         self.assertEqual(3, command.call_count)
         self.assertEqual("local", snapshot["profile"])
+        self.assertEqual({"cpu_c": 0.0, "gpu_c": 50.0}, snapshot.pop("temperatures"))
         snapshot["profile"] = "synthetic"
         self.assertEqual((SAMPLES / "mixed.json").read_bytes().replace(b"\r\n", b"\n"), c.encode_snapshot(snapshot))
 
     def test_absent_proc_and_systemd_match_unavailable_sample(self):
         with tempfile.TemporaryDirectory() as directory, \
+                patch.object(c, "NVIDIA_SMI_PATHS", ()), \
                 patch.object(c, "SYSTEMCTL_PATHS", ()), patch.object(c.time, "sleep"), \
                 patch.object(c.time, "time", return_value=1785589200), \
                 patch.object(c.os, "statvfs", side_effect=PermissionError, create=True):
-            snapshot = c.collect(c.load_registry(REGISTRY), Path(directory))
+            snapshot = c.collect(c.load_registry(REGISTRY), Path(directory), Path(directory))
         snapshot["profile"] = "synthetic"
+        self.assertEqual({"cpu_c": None, "gpu_c": None}, snapshot.pop("temperatures"))
         self.assertEqual((SAMPLES / "unavailable.json").read_bytes().replace(b"\r\n", b"\n"),
                          c.encode_snapshot(snapshot))
 
@@ -294,10 +298,11 @@ class SnapshotTests(unittest.TestCase):
                                        "tcp_ports": [65532, 65533, 65534, 65535]})
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(c, "SYSTEMCTL_PATHS", ()), patch.object(c.time, "sleep"), \
+                patch.object(c, "NVIDIA_SMI_PATHS", ()), \
                 patch.object(c.os, "statvfs", side_effect=PermissionError, create=True):
             path = Path(directory) / "registry.json"
             path.write_text(json.dumps(registry), encoding="ascii")
-            snapshot = c.collect(c.load_registry(path), Path(directory))
+            snapshot = c.collect(c.load_registry(path), Path(directory), Path(directory))
         for unit in snapshot["units"]:
             unit.update(systemd_active_state="deactivating", latest_activation_at=9999999999, activations_observed=1)
             for port in unit["tcp"]:
@@ -311,7 +316,7 @@ class SnapshotTests(unittest.TestCase):
             c.encode_snapshot({"nonfinite": float("nan")})
 
     def test_cli_samples_emit_exact_bytes_and_bad_registry_leaves_stdout_empty(self):
-        for name in ("mixed", "unavailable"):
+        for name in ("mixed", "unavailable", "teams"):
             with self.subTest(name=name):
                 result = subprocess.run([sys.executable, "-B", str(ROOT / "collector.py"), "--sample", name],
                                         capture_output=True, check=True)

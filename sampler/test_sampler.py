@@ -40,6 +40,8 @@ class SamplerTests(unittest.TestCase):
                     with output.open("rb") as previous:
                         first = previous.read()
                         first_inode = os.fstat(previous.fileno()).st_ino
+                        example = script.parents[1] / "collector/samples/teams-registry.json"
+                        registry.write_bytes(example.read_bytes())
                         self.wait_for(lambda: output.stat().st_ino != first_inode)
                         previous.seek(0)
                         self.assertEqual(previous.read(), first)
@@ -47,7 +49,11 @@ class SamplerTests(unittest.TestCase):
                     for payload in (first, second):
                         document = json.loads(payload)
                         self.assertEqual(document["schema_version"], 1)
+                        self.assertEqual({"cpu_c", "gpu_c"}, document["temperatures"].keys())
                         self.assertEqual(encode_snapshot(document), payload)
+                    self.assertNotIn("teams", json.loads(first))
+                    self.assertEqual([], document["units"])
+                    self.assertEqual(6, len(document["teams"]))
                     self.assertGreater(json.loads(second)["captured_at"], json.loads(first)["captured_at"])
                     self.assertEqual(stat.S_IMODE(output.parent.stat().st_mode), 0o700)
                     self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o600)

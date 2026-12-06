@@ -1,6 +1,6 @@
 # Snapshot protocol v1
 
-A snapshot is a single compact ASCII JSON object with one trailing LF. ASCII is a subset of UTF-8. The complete body, including LF, is at most **8192 bytes**. An implementation using a C string needs one additional byte for its own NUL terminator. Values are JSON primitives and arrays or objects. Keys are case sensitive. Consume JSON numbers as numbers even when a zero is followed by `.0`. Integers fit within the JSON exact-integer range (`0` to `9007199254740991`). Use a 64-bit representation for byte counts and Unix timestamps. All fields below are present. Array entries and fields may be empty or unavailable as specified.
+A snapshot is a single compact ASCII JSON object with one trailing LF. ASCII is a subset of UTF-8. The complete body, including LF, is at most **8192 bytes**. An implementation using a C string needs one additional byte for its own NUL terminator. Values are JSON primitives and arrays or objects. Keys are case sensitive. Consume JSON numbers as numbers even when a zero is followed by `.0`. Integers fit within the JSON exact-integer range (`0` to `9007199254740991`). Use a 64-bit representation for byte counts and Unix timestamps. Fields are required unless marked optional. Array entries and fields may be empty or unavailable as specified.
 
 Firmware can identify v1 using the integer `schema_version` and disregard unrecognized keys. Reject unsupported schema versions, malformed bodies and bodies exceeding the byte limit. Treat JSON `null` as unavailable and preserve measured zero. Process arrivals as whole snapshots. `captured_at` lets clients show the age of a local observation when their clock is set. A previously fetched snapshot is still an observation from its capture time even when an HTTPS request for it succeeds later.
 
@@ -18,6 +18,8 @@ Firmware can identify v1 using the integer `schema_version` and disregard unreco
 | `ram` | Object | `total_bytes` and `available_bytes`, each integer or null. From Linux `MemTotal` and `MemAvailable` in `/proc/meminfo`. `MemAvailable` is the kernel estimate of memory available for new applications without swapping. |
 | `root_disk` | Object | `total_bytes`, `used_bytes`, `available_bytes`, each integer or null. `statvfs('/')` reports the filesystem containing `/`. Used excludes all free blocks. Available counts blocks available to an unprivileged account. Reserved space can leave used plus available below total. |
 | `units` | Array | Zero to eight unit objects, in registry order. |
+| `temperatures` | Optional object | Celsius readings with keys `cpu_c` and `gpu_c`. |
+| `teams` | Optional array | Zero to eight team objects, in registry order, when the registry includes `teams`. |
 
 ### CPU object
 
@@ -29,6 +31,28 @@ Firmware can identify v1 using the integer `schema_version` and disregard unreco
 | `busy_pct` | Number or null | Host-wide busy percent, `0` to `100`, from two aggregate `/proc/stat` readings with a 250 ms requested interval. Counts idle and I/O wait as idle and excludes guest fields already counted in user/nice. Returns null for missing or regressing counters or zero elapsed ticks. |
 
 Linux load averages count runnable and uninterruptible tasks. They can exceed the number of CPU cores and carry no percent sign. Use `busy_pct` for a utilization display.
+
+### Temperatures object
+
+| Key | Type | Value and source |
+| --- | --- | --- |
+| `cpu_c` | Number or null | Highest valid CPU package or die reading from Linux `coretemp` package, `k10temp` Tdie, and `x86_pkg_temp` thermal-zone sensors. |
+| `gpu_c` | Number or null | Highest valid primary GPU hwmon reading (`temp1_input`) among supported GPU devices. If none is usable, the collector can use the highest valid `temperature.gpu` from a fixed NVIDIA query. |
+
+The values are in Celsius. The collector accepts readings from −40 to 150 °C and preserves zero. Missing, unreadable, or invalid readings are null. Selection uses the maximum within the stated source set and is independent of device enumeration order. GPU hwmon describes the driver's primary on-die, core, or package channel and excludes additional junction and VRAM channels. NVIDIA's fallback reports GPU core temperature. A CPU core, AMD Tctl fan-control reading or generic chassis sensor is outside the CPU package source set. The samples are sequential and may cover only the devices that expose supported sensors.
+
+### Team object
+
+| Key | Type | Value and source |
+| --- | --- | --- |
+| `name` | String | Unique registry display label, at most 32 ASCII characters. |
+| `port_first`, `port_last` | Integers | Inclusive TCP range endpoints in `1` to `65535`. Assignments contain at most 100 ports and cannot overlap one another. |
+| `observed_tcp` | Array | Sorted, nonoverlapping inclusive `[first,last]` runs of contiguous TCP ports with at least one observed local LISTEN socket. A single port is `[port,port]`. |
+| `tcp_visibility` | String | `complete` when both local TCP tables were read and all runs fit in the snapshot. `partial` when one table was unavailable or the byte limit omitted runs. `unknown` when neither table was usable. |
+
+These observations use the same namespace and TCP tables as unit telemetry. Range assignments carry no socket ownership evidence. Docker Compose can publish a port through NAT without a host-visible LISTEN socket. An empty run list or an omitted port gives no evidence of published mappings, app readiness or reachability. A collector running inside a container or WSL reports its own network namespace.
+
+If the payload would exceed 8192 bytes, the collector keeps every team assignment and all existing v1 fields. It trims the highest run from the team with the most remaining runs, using registry order to break ties, and repeats until the payload fits. Each affected team reports `partial`. With partial coverage, an observed run is positive evidence and unlisted slots are unknown.
 
 ### Unit object
 
@@ -58,4 +82,4 @@ The TCP lookup uses `/proc/self/net/tcp` and `/proc/self/net/tcp6` in the collec
 
 Use a configured URL on the operator's existing authorized HTTPS endpoint. The collector writes the entire body to standard output. An HTTPS client can fetch the static snapshot with `GET`. A successful response is HTTP `200` with `Content-Type: application/json` and the raw body specified above. A charset parameter of `utf-8` is acceptable. Serve an uncompressed body with no content encoding or `Content-Encoding: identity`. TLS trust and access are controlled by the operator's existing endpoint. Treat a request or validation error as unavailable. The collector provides no HTTP routes.
 
-[Mixed example](samples/mixed.json) · [Unavailable example](samples/unavailable.json)
+[Mixed example](samples/mixed.json) · [Unavailable example](samples/unavailable.json) · [Six-team example](samples/teams.json)

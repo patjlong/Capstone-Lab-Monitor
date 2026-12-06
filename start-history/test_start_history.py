@@ -50,6 +50,26 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(history.load_registry(path)["user"], {})
             self.assertEqual(len(history.load_registry(path)["system"]), 2)
 
+    def test_shared_ranges_only_registry_queries_no_journal_and_preserves_unit_scopes(self):
+        example = HERE.parent / "collector/samples/teams-registry.json"
+        scopes = history.load_registry(example)
+        self.assertEqual({"system": {}, "user": {}}, scopes)
+        with patch.object(history, "read_journal") as read:
+            result = history.collect(scopes, UID, SINCE, UNTIL, [], 10)
+        read.assert_not_called()
+        self.assertEqual({}, result["managers"])
+
+        registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
+        registry["teams"] = json.loads(example.read_text(encoding="utf-8"))["teams"]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "registry.json"
+            path.write_text(json.dumps(registry), encoding="utf-8")
+            self.assertEqual(history.load_registry(REGISTRY), history.load_registry(path))
+            registry["teams"][1]["port_first"] -= 1
+            path.write_text(json.dumps(registry), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                history.load_registry(path)
+
     def test_invalid_registries(self):
         cases = [b'{"host":"a","host":"b","units":[]}', b" " * 8193]
         for changes in ({"unit": "*.service"}, {"uid": 1001}, {"manager": "other"},
