@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://capstone-lab-monitor.local/schemas/lough.lab.telemetry.v1.schema.json",
+  "title": "Lough Lab Monitor Collector Snapshot Protocol v1",
+  "description": "Schema aligned with collector/PROTOCOL.md (v1). Compact ASCII JSON, <= 8192 bytes including trailing LF.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "profile",
+    "captured_at",
+    "host",
+    "uptime_s",
+    "boot_at",
+    "cpu",
+    "ram",
+    "root_disk",
+    "units"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "profile": {
+      "type": "string",
+      "enum": ["local", "synthetic"]
+    },
+    "captured_at": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "host": {
+      "type": "string",
+      "maxLength": 32
+    },
+    "uptime_s": {
+      "type": ["integer", "null"],
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "boot_at": {
+      "type": ["integer", "null"],
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "cpu": {
+      "type": "object",
+      "required": ["load_1m", "load_5m", "load_15m", "busy_pct"],
+      "properties": {
+        "load_1m": { "type": ["number", "null"], "minimum": 0 },
+        "load_5m": { "type": ["number", "null"], "minimum": 0 },
+        "load_15m": { "type": ["number", "null"], "minimum": 0 },
+        "busy_pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 }
+      }
+    },
+    "ram": {
+      "type": "object",
+      "required": ["total_bytes", "available_bytes"],
+      "properties": {
+        "total_bytes": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+        "available_bytes": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 }
+      }
+    },
+    "root_disk": {
+      "type": "object",
+      "required": ["total_bytes", "used_bytes", "available_bytes"],
+      "properties": {
+        "total_bytes": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+        "used_bytes": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+        "available_bytes": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 }
+      }
+    },
+    "units": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "team",
+          "unit",
+          "systemd_active_state",
+          "latest_activation_at",
+          "activations_observed",
+          "tcp"
+        ],
+        "properties": {
+          "id": { "type": "string", "maxLength": 24 },
+          "team": { "type": "string", "maxLength": 32 },
+          "unit": { "type": "string", "maxLength": 64 },
+          "systemd_active_state": {
+            "type": ["string", "null"],
+            "enum": [
+              "active",
+              "reloading",
+              "inactive",
+              "failed",
+              "activating",
+              "deactivating",
+              "maintenance",
+              "refreshing",
+              null
+            ]
+          },
+          "latest_activation_at": {
+            "type": ["integer", "null"],
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "activations_observed": {
+            "type": ["integer", "null"],
+            "enum": [1, null]
+          },
+          "tcp": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "required": ["port", "listen", "attribution"],
+              "properties": {
+                "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                "listen": { "type": "string", "enum": ["listening", "not_listening", "unknown"] },
+                "attribution": { "type": "string", "enum": ["unit_main_pid", "unknown"] }
+              }
+            }
+          }
+        }
+      }
+    },
+    "temperatures": {
+      "type": "object",
+      "required": ["cpu_c", "gpu_c"],
+      "properties": {
+        "cpu_c": { "type": ["number", "null"] },
+        "gpu_c": { "type": ["number", "null"] }
+      }
+    },
+    "teams": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "required": ["name", "port_first", "port_last", "observed_tcp", "tcp_visibility"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 48 },
+          "port_first": { "type": "integer", "minimum": 1, "maximum": 65535 },
+          "port_last": { "type": "integer", "minimum": 1, "maximum": 65535 },
+          "observed_tcp": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "array",
+              "prefixItems": [
+                { "type": "integer", "minimum": 1, "maximum": 65535 },
+                { "type": "integer", "minimum": 1, "maximum": 65535 }
+              ],
+              "minItems": 2,
+              "maxItems": 2
+            }
+          },
+          "tcp_visibility": {
+            "type": "string",
+            "enum": ["complete", "partial", "unknown"]
+          }
+        }
+      }
+    }
+  }
+}

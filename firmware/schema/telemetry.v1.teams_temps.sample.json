@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "profile": "local",
+  "captured_at": 1785589200,
+  "host": "lab-server-01",
+  "uptime_s": 86400,
+  "boot_at": 1785502800,
+  "cpu": {
+    "load_1m": 1.25,
+    "load_5m": 1.10,
+    "load_15m": 0.92,
+    "busy_pct": 42.5
+  },
+  "ram": {
+    "total_bytes": 17179869184,
+    "available_bytes": 8589934592
+  },
+  "root_disk": {
+    "total_bytes": 102400000000,
+    "used_bytes": 61440000000,
+    "available_bytes": 38912000000
+  },
+  "units": [
+    {
+      "id": "web",
+      "team": "Team Alpha",
+      "unit": "alpha-web.service",
+      "systemd_active_state": "active",
+      "latest_activation_at": 1785587400,
+      "activations_observed": 1,
+      "tcp": [
+        { "port": 8100, "listen": "listening", "attribution": "unit_main_pid" }
+      ]
+    }
+  ],
+  "temperatures": {
+    "cpu_c": 58.4,
+    "gpu_c": 49.2
+  },
+  "teams": [
+    {
+      "name": "Team Alpha",
+      "port_first": 8100,
+      "port_last": 8199,
+      "observed_tcp": [[8100, 8100], [8120, 8122], [8180, 8181]],
+      "tcp_visibility": "complete"
+    },
+    {
+      "name": "Team Bravo",
+      "port_first": 8200,
+      "port_last": 8299,
+      "observed_tcp": [[8201, 8201], [8244, 8244]],
+      "tcp_visibility": "complete"
+    },
+    {
+      "name": "Team Charlie-Extended-Gateway-Node",
+      "port_first": 8300,
+      "port_last": 8399,
+      "observed_tcp": [[8310, 8315]],
+      "tcp_visibility": "partial"
+    },
+    {
+      "name": "Team Delta",
+      "port_first": 8400,
+      "port_last": 8499,
+      "observed_tcp": [],
+      "tcp_visibility": "complete"
+    },
+    {
+      "name": "Team Echo",
+      "port_first": 8500,
+      "port_last": 8599,
+      "observed_tcp": [],
+      "tcp_visibility": "unknown"
+    },
+    {
+      "name": "Team Foxtrot",
+      "port_first": 8600,
+      "port_last": 8699,
+      "observed_tcp": [[8600, 8603], [8650, 8650]],
+      "tcp_visibility": "complete"
+    }
+  ]
+}
