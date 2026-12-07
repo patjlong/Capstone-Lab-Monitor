@@ -144,6 +144,85 @@ bool read_required_string(JsonVariantConst v, char* dst, size_t dst_sz, size_t m
     return true;
 }
 
+bool printable_ascii(const char* s) {
+    if (!s || !s[0]) return false;
+    for (; *s; ++s) {
+        if (*s < 0x20 || *s > 0x7E) return false;
+    }
+    return true;
+}
+
+bool valid_account_name(const char* s) {
+    if (!s || !s[0]) return false;
+    if (!((s[0] >= 'a' && s[0] <= 'z') || s[0] == '_')) return false;
+    for (const char* p = s + 1; *p; ++p) {
+        char c = *p;
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
+    }
+    return true;
+}
+
+bool read_nullable_u32_max(JsonVariantConst v, NullableU32& out, uint32_t max_val) {
+    NullableU64 tmp;
+    if (!read_nullable_u64(v, tmp) || (tmp.valid && tmp.value > max_val)) return false;
+    out = {tmp.valid, static_cast<uint32_t>(tmp.value)};
+    return true;
+}
+
+// Optional activity fields on one team (docs/GPU-TEAMS-CONTRACT.md).
+bool parse_team_usage(JsonObjectConst t_obj, TeamEntry& td, char* err_out, size_t err_len) {
+    JsonVariantConst total_v = t_obj["accounts_total"];
+    if (total_v.isUnbound() || total_v.isNull()) {
+        td.usage_present = false;
+        return true;
+    }
+    uint64_t total = 0;
+    if (!read_required_u64(total_v, total) || total > MAX_TEAM_ACCOUNTS) {
+        copy_s(err_out, err_len, "Invalid team accounts_total");
+        return false;
+    }
+    td.accounts_total = static_cast<uint8_t>(total);
+    auto opt_u32 = [&](const char* key, NullableU32& dst, uint32_t max_val) {
+        JsonVariantConst v = t_obj[key];
+        if (v.isUnbound()) { dst = {false, 0}; return true; }
+        return read_nullable_u32_max(v, dst, max_val);
+    };
+    if (!opt_u32("accounts_online", td.accounts_online, td.accounts_total) ||
+        !opt_u32("sessions", td.sessions, 10000) ||
+        !opt_u32("gpu_procs", td.gpu_procs, 10000)) {
+        copy_s(err_out, err_len, "Invalid team accounts_online/sessions/gpu_procs");
+        return false;
+    }
+    JsonVariantConst mem_v = t_obj["gpu_mem_bytes"];
+    if (!mem_v.isUnbound() && !read_nullable_u64(mem_v, td.gpu_mem_bytes)) {
+        copy_s(err_out, err_len, "Invalid team gpu_mem_bytes");
+        return false;
+    }
+    td.online_count = 0;
+    JsonVariantConst online_v = t_obj["online"];
+    if (!online_v.isUnbound() && !online_v.isNull()) {
+        if (!online_v.is<JsonArrayConst>() || online_v.as<JsonArrayConst>().size() > MAX_TEAM_ACCOUNTS) {
+            copy_s(err_out, err_len, "team online must be an array of at most 4");
+            return false;
+        }
+        for (JsonVariantConst n_v : online_v.as<JsonArrayConst>()) {
+            char* dst = td.online[td.online_count];
+            if (!read_required_string(n_v, dst, MAX_ACCOUNT_NAME_LEN + 1, MAX_ACCOUNT_NAME_LEN) ||
+                !valid_account_name(dst)) {
+                copy_s(err_out, err_len, "Invalid online account name");
+                return false;
+            }
+            ++td.online_count;
+        }
+    }
+    if (td.accounts_online.valid && td.online_count > td.accounts_online.value) {
+        copy_s(err_out, err_len, "online list longer than accounts_online");
+        return false;
+    }
+    td.usage_present = true;
+    return true;
+}
+
 bool parse_active_state(JsonVariantConst v, SystemdActiveState& out) {
     if (v.isUnbound()) return false;
     if (v.isNull()) { out = UNIT_NULL; return true; }
@@ -479,9 +558,67 @@ bool parse_telemetry_json(
                 td.observed_tcp[rcount++] = {static_cast<uint16_t>(r_first), static_cast<uint16_t>(r_last)};
             }
             td.observed_tcp_count = rcount;
+            if (!parse_team_usage(t_obj, td, err_out, err_len)) return false;
             ++tcount;
         }
         tmp.team_count = tcount;
+    }
+
+    // Optional additive fields: gpus[], gpu_procs_visible, gpu_other_mem_bytes
+    JsonVariantConst gpus_v = root["gpus"];
+    if (!gpus_v.isUnbound() && !gpus_v.isNull()) {
+        if (!gpus_v.is<JsonArrayConst>() || gpus_v.as<JsonArrayConst>().size() > MAX_GPUS) {
+            copy_s(err_out, err_len, "gpus must be an array of at most 4");
+            return false;
+        }
+        uint8_t gcount = 0;
+        for (JsonVariantConst g_v : gpus_v.as<JsonArrayConst>()) {
+            if (!g_v.is<JsonObjectConst>()) {
+                copy_s(err_out, err_len, "GPU entry must be an object");
+                return false;
+            }
+            JsonObjectConst g = g_v.as<JsonObjectConst>();
+            GpuEntry& gd = tmp.gpus[gcount];
+            uint64_t index = 0;
+            if (!read_required_u64(g["index"], index) || index > 15 ||
+                !read_required_string(g["name"], gd.name, sizeof(gd.name), MAX_GPU_NAME_LEN) ||
+                !printable_ascii(gd.name) ||
+                !read_nullable_nonneg_float(g["util_pct"], gd.util_pct, 100.0f) ||
+                !read_nullable_u64(g["mem_used_bytes"], gd.mem_used_bytes) ||
+                !read_nullable_u64(g["mem_total_bytes"], gd.mem_total_bytes) ||
+                !read_nullable_nonneg_float(g["power_w"], gd.power_w, 5000.0f) ||
+                !read_nullable_nonneg_float(g["power_limit_w"], gd.power_limit_w, 5000.0f) ||
+                !read_nullable_float(g["temp_c"], gd.temp_c) ||
+                !read_nullable_nonneg_float(g["fan_pct"], gd.fan_pct, 100.0f)) {
+                copy_s(err_out, err_len, "Invalid GPU entry fields");
+                return false;
+            }
+            if (gd.temp_c.valid && (gd.temp_c.value < -40.0f || gd.temp_c.value > 150.0f)) {
+                copy_s(err_out, err_len, "GPU temp_c out of range");
+                return false;
+            }
+            if (gd.mem_used_bytes.valid && gd.mem_total_bytes.valid &&
+                gd.mem_used_bytes.value > gd.mem_total_bytes.value) {
+                copy_s(err_out, err_len, "GPU mem_used exceeds mem_total");
+                return false;
+            }
+            gd.index = static_cast<uint8_t>(index);
+            ++gcount;
+        }
+        tmp.gpu_count = gcount;
+    }
+    JsonVariantConst vis_v = root["gpu_procs_visible"];
+    if (!vis_v.isUnbound() && !vis_v.isNull()) {
+        if (!vis_v.is<bool>()) {
+            copy_s(err_out, err_len, "gpu_procs_visible must be boolean");
+            return false;
+        }
+        tmp.gpu_procs_visible = vis_v.as<bool>();
+    }
+    JsonVariantConst other_v = root["gpu_other_mem_bytes"];
+    if (!other_v.isUnbound() && !read_nullable_u64(other_v, tmp.gpu_other_mem_bytes)) {
+        copy_s(err_out, err_len, "Invalid gpu_other_mem_bytes");
+        return false;
     }
 
     out = tmp;

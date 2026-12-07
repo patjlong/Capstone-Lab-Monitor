@@ -210,10 +210,13 @@ void format_selected_team_details(
     snprintf(blk_out, blk_sz, "%u-%u", static_cast<unsigned>(t.port_first), static_cast<unsigned>(t.port_last));
     vis_out = tcp_visibility_name(t.tcp_visibility);
 
-    if (step_out >= r_steps) {
+    const uint8_t u_steps = team_usage_steps(t);
+    if (step_out < u_steps) {
+        snprintf(range_out, range_sz, "%s", step_out == 0 ? "USAGE" : "ONLINE");
+    } else if (step_out - u_steps >= r_steps) {
         snprintf(range_out, range_sz, "DETAIL");
     } else if (t.observed_tcp_count > 0) {
-        const TcpPortRange& r = t.observed_tcp[step_out];
+        const TcpPortRange& r = t.observed_tcp[step_out - u_steps];
         if (r.first == r.last) {
             snprintf(range_out, range_sz, "%u", static_cast<unsigned>(r.first));
         } else {
@@ -225,6 +228,61 @@ void format_selected_team_details(
         snprintf(range_out, range_sz, "NONE");
     }
 }
+
+void fmt_nullable_f(char* out, size_t sz, const NullableFloat& v) {
+    if (v.valid) snprintf(out, sz, "%.1f", static_cast<double>(v.value));
+    else snprintf(out, sz, "N/A");
+}
+
+void fmt_nullable_u32(char* out, size_t sz, const NullableU32& v) {
+    if (v.valid) snprintf(out, sz, "%lu", static_cast<unsigned long>(v.value));
+    else snprintf(out, sz, "N/A");
+}
+
+void fmt_nullable_mib(char* out, size_t sz, const NullableU64& v) {
+    if (v.valid) snprintf(out, sz, "%lu", static_cast<unsigned long>(v.value / 1048576ULL));
+    else snprintf(out, sz, "N/A");
+}
+
+}  // namespace
+
+// One [GPU] line per GPU plus one [TEAMUSE] line per team that reports activity.
+void print_gpu_status(const MonitorRuntime& rt) {
+    const TelemetrySnapshot& s = rt.snapshot;
+    Serial.printf("[GPU] count=%u view=%u/%u procs_visible=%u history=%u\n",
+                  static_cast<unsigned>(s.gpu_count), static_cast<unsigned>(rt.gpu_view),
+                  static_cast<unsigned>(gpu_view_count(s)), s.gpu_procs_visible ? 1U : 0U,
+                  static_cast<unsigned>(rt.history.count));
+    for (uint8_t i = 0; i < s.gpu_count; ++i) {
+        const GpuEntry& g = s.gpus[i];
+        char util[16], temp[16], pw[16], used[24], total[24];
+        fmt_nullable_f(util, sizeof(util), g.util_pct);
+        fmt_nullable_f(temp, sizeof(temp), g.temp_c);
+        fmt_nullable_f(pw, sizeof(pw), g.power_w);
+        fmt_nullable_mib(used, sizeof(used), g.mem_used_bytes);
+        fmt_nullable_mib(total, sizeof(total), g.mem_total_bytes);
+        Serial.printf("[GPU] idx=%u name=%s util=%s%% temp=%sC power=%sW mem=%s/%sMiB\n",
+                      static_cast<unsigned>(g.index), g.name, util, temp, pw, used, total);
+    }
+    for (uint8_t i = 0; i < s.team_count; ++i) {
+        const TeamEntry& t = s.teams[i];
+        if (!t.usage_present) continue;
+        char mem[24], on[12], ses[12], procs[12];
+        fmt_nullable_mib(mem, sizeof(mem), t.gpu_mem_bytes);
+        fmt_nullable_u32(on, sizeof(on), t.accounts_online);
+        fmt_nullable_u32(ses, sizeof(ses), t.sessions);
+        fmt_nullable_u32(procs, sizeof(procs), t.gpu_procs);
+        Serial.printf("[TEAMUSE] team=%u(%s) online=%s/%u sessions=%s gpu_procs=%s gpu_mem=%sMiB names=",
+                      static_cast<unsigned>(i), t.name, on, static_cast<unsigned>(t.accounts_total),
+                      ses, procs, mem);
+        for (uint8_t n = 0; n < t.online_count; ++n) {
+            Serial.printf("%s%s", n ? "," : "", t.online[n]);
+        }
+        Serial.printf("\n");
+    }
+}
+
+namespace {
 
 void print_nav_status(const MonitorRuntime& rt) {
     char tname[MAX_TEAM_NAME_LEN + 1];
@@ -296,7 +354,8 @@ void SerialHUD::redact_command_preview(const char* raw_cmd, char* out, size_t ou
     if (t0_l == 5 && strncmp(t0_s, "vault", 5) == 0) {
         if ((t1_l == 7 && strncmp(t1_s, "set-pin", 7) == 0) ||
             (t1_l == 6 && strncmp(t1_s, "unlock", 6) == 0) ||
-            (t1_l == 10 && strncmp(t1_s, "change-pin", 10) == 0)) {
+            (t1_l == 10 && strncmp(t1_s, "change-pin", 10) == 0) ||
+            (t1_l == 12 && strncmp(t1_s, "trust-device", 12) == 0)) {
             redact_after_t1 = true;
         }
     } else if (t0_l == 7 && strncmp(t0_s, "profile", 7) == 0) {
@@ -354,6 +413,7 @@ void SerialHUD::print_help() {
     Serial.println(F("  theme auto|rebel|imperial            Select Star Wars faction palette"));
     Serial.println(F("  page <0..6|radar|units|teams|cpu|gpu|die|host>  Switch LCD page"));
     Serial.println(F("  team status | team next | team select <i> [s]  Inspect/step teams & ranges"));
+    Serial.println(F("  gpu status                           GPU metrics, chart history and team activity"));
     Serial.println(F("  btn a | btn b                        Trigger short BtnA/BtnB action"));
     Serial.println(F("  demo                                 Switch to Offline Demo (disconnects Wi-Fi)"));
     Serial.println(F("  profile list                         Show Lab A (0) & Lab B (1) profiles"));
@@ -370,6 +430,8 @@ void SerialHUD::print_help() {
     Serial.println(F("  vault change-pin <old> <new>         Rotate passphrase without erasing profiles or secrets"));
     Serial.println(F("  vault unlock <passphrase>            Unlock NVS vault on boot"));
     Serial.println(F("  vault lock                           Lock vault, clear RAM secrets, switch to Demo"));
+    Serial.println(F("  vault trust-device CONFIRM [pass]    Random passphrase kept on-stick; auto-unlock + reconnect at boot"));
+    Serial.println(F("  vault untrust-device                 Remove auto-unlock (vault then boots LOCKED)"));
     Serial.println(F("  vault wipe CONFIRM                   Clear PIN/secrets only (keeps profile URLs/SSIDs/CA)"));
     Serial.println(F("  vault factory-reset CONFIRM          Erase all vault secrets AND profile settings"));
     Serial.println(F("  display status                       Show hardware display verification & active state"));
@@ -474,6 +536,8 @@ void SerialHUD::handle_command(
         } else {
             Serial.println(F("Invalid page (use 0..6 or radar|units|teams|cpu|gpu|die|host)."));
         }
+    } else if (strcmp(tok[0], "gpu") == 0 && argc >= 2 && strcmp(tok[1], "status") == 0) {
+        print_gpu_status(rt);
     } else if (strcmp(tok[0], "team") == 0 && argc >= 2) {
         if (strcmp(tok[1], "status") == 0) {
             print_nav_status(rt);
@@ -504,6 +568,8 @@ void SerialHUD::handle_command(
                 step_unit_view(rt, now_ms);
             } else if (rt.ui_page == UI_PAGE_HOST) {
                 step_host_view(rt, now_ms);
+            } else if (rt.ui_page == UI_PAGE_TEMP_GPU) {
+                step_gpu_view(rt, now_ms);
             } else {
                 int8_t next_p = -1;
                 for (int step = 1; step <= 3; ++step) {
@@ -691,9 +757,10 @@ void SerialHUD::handle_command(
         }
     } else if (strcmp(tok[0], "vault") == 0 && argc >= 2) {
         if (strcmp(tok[1], "status") == 0) {
-            Serial.printf("Vault: %s | Passphrase: %s\n",
+            Serial.printf("Vault: %s | Passphrase: %s | Trusted device: %s\n",
                           vault.has_pin() ? (vault.is_unlocked() ? "UNLOCKED" : "LOCKED") : "RAM-ONLY",
-                          vault.has_pin() ? "CONFIGURED" : "UNSET (no persistent NVS secrets)");
+                          vault.has_pin() ? "CONFIGURED" : "UNSET (no persistent NVS secrets)",
+                          vault.is_trusted_device() ? "YES (auto-unlock at boot)" : "NO");
         } else if (strcmp(tok[1], "lock") == 0) {
             ++active_gen;
             net.cancel_stale(active_gen);
@@ -761,6 +828,24 @@ void SerialHUD::handle_command(
                 Serial.println(F("Vault passphrase rotated (profiles and NVS secrets preserved)."));
             } else {
                 Serial.printf("Cannot change passphrase: %s\n", err);
+            }
+        } else if (strcmp(tok[1], "trust-device") == 0) {
+            if (argc >= 3 && strcmp(tok[2], "CONFIRM") == 0) {
+                char err[96] = {0};
+                if (vault.trust_device(argc >= 4 ? tok[3] : nullptr, profiles, err, sizeof(err))) {
+                    rt.vault_locked = false;
+                    Serial.println(F("Trusted device: vault re-keyed with a random passphrase stored on this stick; it unlocks itself and reconnects after power loss."));
+                } else {
+                    Serial.printf("Cannot trust device: %s\n", err);
+                }
+            } else {
+                Serial.println(F("Anyone holding this stick could then read its Wi-Fi/token secrets. Confirm with: vault trust-device CONFIRM [current-passphrase]"));
+            }
+        } else if (strcmp(tok[1], "untrust-device") == 0) {
+            if (vault.untrust_device()) {
+                Serial.println(F("Auto-unlock removed; the vault boots LOCKED. Run 'vault factory-reset CONFIRM' or re-provision to recover."));
+            } else {
+                Serial.println(F("Failed to remove auto-unlock."));
             }
         } else if (strcmp(tok[1], "unlock") == 0 && argc >= 3) {
             if (vault.unlock_with_pin(tok[2])) {

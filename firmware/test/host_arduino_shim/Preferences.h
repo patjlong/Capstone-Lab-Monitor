@@ -133,6 +133,14 @@ public:
         if (it == m.end() || it->second.empty()) return String(defaultValue);
         return String(reinterpret_cast<const char*>(it->second.data()));
     }
+    // Arduino-ESP32 semantics: copies into value, returns stored length incl. NUL, 0 on miss/too small.
+    size_t getString(const char* key, char* value, size_t maxLen) {
+        auto& m = HostNvsStore::db()[ns_];
+        auto it = m.find(key ? key : "");
+        if (it == m.end() || it->second.empty() || it->second.size() > maxLen || !value) return 0;
+        memcpy(value, it->second.data(), it->second.size());
+        return it->second.size();
+    }
 
 private:
     std::string ns_;

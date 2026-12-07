@@ -90,7 +90,8 @@ def test_integrated_collector_samples_match_bundled_fixtures() -> None:
     teams_ext = json.loads(teams_raw)
     validate(instance=teams_ext, schema=SCHEMA)
     assert teams_ext["profile"] == "synthetic"
-    assert teams_ext["temperatures"]["gpu_c"] is None
+    assert teams_ext["temperatures"]["gpu_c"] == teams_ext["gpus"][0]["temp_c"]
+    assert all("accounts_total" in team for team in teams_ext["teams"])
     assert any(
         team["tcp_visibility"] == "partial" and not team["observed_tcp"]
         for team in teams_ext["teams"]

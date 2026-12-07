@@ -97,7 +97,7 @@ def stage_env(env_name: str, flash_size: str, flash_mode: str, flash_freq: str, 
 
     manifest = {
         "project": "lough-lab-monitor",
-        "firmware_version": "1.0.0",
+        "firmware_version": "1.2.0",
         "schema_contract": "lough.lab.telemetry.v1",
         "schema_version": 1,
         "target_env": env_name,
@@ -109,10 +109,11 @@ def stage_env(env_name: str, flash_size: str, flash_mode: str, flash_freq: str, 
         "files": manifest_files,
     }
     manifest_path = out_dir / "MANIFEST.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    # LF endings so `sha256sum -c` works on Linux and macOS downloads.
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
 
     sums_lines = [f"{item['sha256']}  {item['name']}" for item in manifest_files]
-    (out_dir / "SHA256SUMS.txt").write_text("\n".join(sums_lines) + "\n", encoding="utf-8")
+    (out_dir / "SHA256SUMS.txt").write_text("\n".join(sums_lines) + "\n", encoding="utf-8", newline="\n")
 
     recipe = f"""Lough Lab Monitor — Portable Flash Recipe ({env_name})
 Hardware: {hardware_desc}

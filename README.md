@@ -4,18 +4,17 @@ A handheld Star Wars dashboard for capstone instructors, built for the **M5Stack
 
 ## Try the stick
 
-From the radar, press the front **A** button twice to open **Teams**. Short-press the side **B** button to step through the selected team's observed ports, assignment details, and the next team. The screen holds the selection while you read. A range tells you which ports were assigned. An observed listener tells you what the server could see at the time of capture.
-
-Press **A** again for the server CPU temperature, again for the server GPU, and again for the stick's own chip temperature. On the offline demo, the server values are simulated. The stick measures its own chip in degrees Celsius. An unavailable sensor shows **N/A**.
-
-Press **A** to move between the seven screens. Hold **A** to change the theme. The side **B** button follows the screen you are reading.
+Press the front **A** button to move between the seven screens, and hold **A** to switch between the Rebel and Imperial themes. The side **B** button scrolls through whatever the current screen is showing.
 
 | Screen | Short press on B |
 | --- | --- |
-| Teams | Show the next observed port range, team details, or the next team. An empty result reads **NONE** when coverage is complete and **UNKNOWN** when coverage is incomplete. |
+| GPU | Lightsaber gauges for GPU load, memory, power and temperature, then a history chart, then a diagram of which teams hold GPU memory, then any further GPUs. |
+| Teams | For each team: who is online and how much GPU they use, the online account names, observed port ranges, assignment details, then the next team. |
 | Units | Step through the registered service, its declared ports, and its full name. |
-| Host & Power | Switch between host information and the stick’s power and profile. |
-| Radar or any temperature | Cycle through Offline Demo and the two Wi-Fi profiles. |
+| Host & Power | Host information, a CPU and RAM history chart, then the stick's power and profile. |
+| Radar, CPU or chip temperature | Cycle through Offline Demo and the two Wi-Fi profiles. |
+
+A team member counts as online while they have a login or SSH session on the server, including VS Code Remote-SSH. GPU use is matched to a team through the account that owns each GPU process. The charts hold the last 48 readings the stick received. On the offline demo, every server value is simulated and only the stick's own chip temperature is measured. An unavailable reading shows **N/A**.
 
 Hold **B** to play the local hyperspace reboot simulation.
 

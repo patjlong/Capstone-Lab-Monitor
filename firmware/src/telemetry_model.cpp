@@ -239,10 +239,75 @@ uint8_t team_range_steps(const TeamEntry& t) {
     return (t.observed_tcp_count > 0) ? t.observed_tcp_count : 1;
 }
 
+uint8_t team_usage_steps(const TeamEntry& t) {
+    // USAGE summary card, then the online-accounts list.
+    return t.usage_present ? 2 : 0;
+}
+
 uint8_t team_total_steps(const TeamEntry& t) {
-    // Steps 0..range_steps-1 browse each observed TCP range (or NONE/UNK),
-    // and the final step shows full unclipped team/block/visibility details.
-    return static_cast<uint8_t>(team_range_steps(t) + 1);
+    // [usage steps] then each observed TCP range (or NONE/UNK), then the
+    // final step with full unclipped team/block/visibility details.
+    return static_cast<uint8_t>(team_usage_steps(t) + team_range_steps(t) + 1);
+}
+
+NullableFloat gpu_mem_pct(const GpuEntry& g) {
+    if (!g.mem_used_bytes.valid || !g.mem_total_bytes.valid || g.mem_total_bytes.value == 0) {
+        return {false, 0.0f};
+    }
+    return {true, static_cast<float>(100.0 * static_cast<double>(g.mem_used_bytes.value) /
+                                     static_cast<double>(g.mem_total_bytes.value))};
+}
+
+uint8_t gpu_view_count(const TelemetrySnapshot& snap) {
+    return static_cast<uint8_t>(3 + (snap.gpu_count > 1 ? snap.gpu_count - 1 : 0));
+}
+
+void step_gpu_view(MonitorRuntime& rt, uint32_t now_ms) {
+    rt.gpu_view = static_cast<uint8_t>((rt.gpu_view + 1) % gpu_view_count(rt.snapshot));
+    rt.gpu_manual_until_ms = now_ms + 15000UL;
+}
+
+void history_reset(MetricHistory& h) {
+    h = MetricHistory{};
+}
+
+namespace {
+float nullable_or_nan(const NullableFloat& v) {
+    return v.valid ? v.value : NAN;
+}
+}  // namespace
+
+void history_record(MetricHistory& h, const TelemetrySnapshot& snap) {
+    if (snap.captured_at != 0 && h.count > 0 && snap.captured_at == h.last_captured_at) {
+        return;
+    }
+    const GpuEntry* g = snap.gpu_count > 0 ? &snap.gpus[0] : nullptr;
+    float gpu_temp = NAN;
+    if (g && g->temp_c.valid) {
+        gpu_temp = g->temp_c.value;
+    } else if (snap.temperatures.present && snap.temperatures.gpu_c.valid) {
+        gpu_temp = snap.temperatures.gpu_c.value;
+    }
+    float ram = NAN;
+    if (snap.ram.total_bytes.valid && snap.ram.available_bytes.valid && snap.ram.total_bytes.value > 0) {
+        ram = static_cast<float>(100.0 * (1.0 - static_cast<double>(snap.ram.available_bytes.value) /
+                                                   static_cast<double>(snap.ram.total_bytes.value)));
+    }
+    uint8_t i = h.head;
+    h.gpu_util[i] = g ? nullable_or_nan(g->util_pct) : NAN;
+    h.gpu_temp[i] = gpu_temp;
+    h.gpu_mem_pct[i] = g ? nullable_or_nan(gpu_mem_pct(*g)) : NAN;
+    h.cpu_busy[i] = nullable_or_nan(snap.cpu.busy_pct);
+    h.ram_pct[i] = ram;
+    h.head = static_cast<uint8_t>((h.head + 1) % HISTORY_LEN);
+    if (h.count < HISTORY_LEN) ++h.count;
+    h.last_captured_at = snap.captured_at;
+}
+
+float history_at(const MetricHistory& h, const float* series, uint8_t i) {
+    if (!series || i >= h.count) return NAN;
+    uint8_t oldest = static_cast<uint8_t>((h.head + HISTORY_LEN - h.count) % HISTORY_LEN);
+    return series[(oldest + i) % HISTORY_LEN];
 }
 
 void clamp_team_selection(MonitorRuntime& rt) {
@@ -343,7 +408,7 @@ void step_unit_view(MonitorRuntime& rt, uint32_t now_ms) {
 }
 
 void step_host_view(MonitorRuntime& rt, uint32_t now_ms) {
-    rt.host_subpage = static_cast<uint8_t>((rt.host_subpage + 1) % 2);
+    rt.host_subpage = static_cast<uint8_t>((rt.host_subpage + 1) % 3);
     rt.host_manual_until_ms = now_ms + 15000UL;
 }
 
@@ -591,8 +656,18 @@ SnapshotSummary summarize_snapshot(const TelemetrySnapshot& snap) {
     return s;
 }
 
+namespace {
+// Value-initialized once in static storage. Assigning from it avoids building a
+// multi-KB TelemetrySnapshot temporary on small task stacks (the serial command
+// path overflowed its stack doing `= TelemetrySnapshot{}`).
+const TelemetrySnapshot& empty_snapshot() {
+    static const TelemetrySnapshot kEmpty{};
+    return kEmpty;
+}
+}  // namespace
+
 void populate_offline_demo_snapshot(TelemetrySnapshot& snap, uint32_t uptime_s, uint32_t sim_reboot_count) {
-    snap = TelemetrySnapshot{};
+    snap = empty_snapshot();
     snap.schema_version = 1;
     snap.profile = PROFILE_SYNTHETIC;
     snap.captured_at = 1785589200ULL + uptime_s;
@@ -712,6 +787,56 @@ void populate_offline_demo_snapshot(TelemetrySnapshot& snap, uint32_t uptime_s, 
     snap.teams[5].observed_tcp_count = 2;
     snap.teams[5].observed_tcp[0] = {8600, 8603};
     snap.teams[5].observed_tcp[1] = {8650, 8650};
+
+    // Synthetic GPU: a training burst every 45 s drives utilisation, memory and heat.
+    const uint64_t gib = 1073741824ULL;
+    float burst = (phase >= 20 && phase < 38) ? 1.0f : 0.0f;
+    float util = 22.0f + 14.0f * (0.5f + 0.5f * wave) + 55.0f * burst;
+    if (util > 99.0f) util = 99.0f;
+    snap.gpu_count = 1;
+    GpuEntry& g = snap.gpus[0];
+    g.index = 0;
+    snprintf(g.name, sizeof(g.name), "Demo GPU 16G");
+    g.util_pct = {true, util};
+    g.mem_total_bytes = {true, 16ULL * gib};
+    g.temp_c = {true, 44.0f + 0.34f * util};
+    g.power_w = {true, 38.0f + 1.05f * util};
+    g.power_limit_w = {true, 140.0f};
+    g.fan_pct = {true, 30.0f + 0.5f * util};
+    snap.temperatures.gpu_c = g.temp_c;
+    snap.gpu_procs_visible = true;
+
+    struct DemoUsage { uint8_t total, online; const char* names[3]; uint8_t sessions, procs; uint64_t mem_mib; };
+    const DemoUsage usage[6] = {
+        {3, 2, {"rey", "finn", nullptr}, 3, 2, 3072},
+        {2, 1, {"poe", nullptr, nullptr}, 1, 1, 1536},
+        {3, 3, {"leia", "luke", "han"}, 4, 1, 1024},
+        {2, 0, {nullptr, nullptr, nullptr}, 0, 0, 0},
+        {2, 1, {"lando", nullptr, nullptr}, 1, 0, 0},
+        {3, 1, {"ahsoka", nullptr, nullptr}, 2, 1, 512},
+    };
+    uint64_t used = 0;
+    for (uint8_t i = 0; i < 6; ++i) {
+        TeamEntry& t = snap.teams[i];
+        const DemoUsage& u = usage[i];
+        t.usage_present = true;
+        t.accounts_total = u.total;
+        t.accounts_online = {true, u.online};
+        t.online_count = u.online;
+        for (uint8_t n = 0; n < u.online; ++n) {
+            snprintf(t.online[n], sizeof(t.online[n]), "%s", u.names[n]);
+        }
+        t.sessions = {true, u.sessions};
+        t.gpu_procs = {true, u.procs};
+        // Team Alpha's job grows during the burst.
+        uint64_t mem = u.mem_mib * 1048576ULL;
+        if (i == 0 && burst > 0.0f) mem += 6ULL * gib;
+        t.gpu_mem_bytes = {true, mem};
+        used += mem;
+    }
+    snap.gpu_other_mem_bytes = {true, 512ULL * 1048576ULL};
+    used += snap.gpu_other_mem_bytes.value;
+    g.mem_used_bytes = {true, used};
 }
 
 void set_trusted_wall_clock(MonitorRuntime& rt, uint64_t epoch_s, uint32_t now_ms) {
@@ -866,7 +991,18 @@ void reset_live_capture_state(MonitorRuntime& rt) {
     rt.last_http_error = false;
     rt.last_wifi_error = false;
     rt.last_error[0] = '\0';
+    // Never carry demo/example (or another profile's) teams into a live session:
+    // show an empty "awaiting transmission" capture until the server answers.
+    rt.snapshot = empty_snapshot();  // static source: no multi-KB stack temporary (serial task stack)
+    snprintf(rt.snapshot.host, sizeof(rt.snapshot.host), "Awaiting transmission");
     rt.snapshot.from_network = false;
+    rt.summary = summarize_snapshot(rt.snapshot);
+    rt.selected_team_idx = 0;
+    rt.selected_team_step = 0;
+    rt.selected_unit_idx = 0;
+    rt.selected_unit_step = 0;
+    rt.gpu_view = 0;
+    history_reset(rt.history);
 }
 
 bool record_fetched_snapshot(
@@ -890,6 +1026,8 @@ bool record_fetched_snapshot(
         rt.duplicate_capture_count = 0;
         rt.last_capture_future = false;
         rt.last_future_skew_s = 0;
+        history_record(rt.history, rt.snapshot);
+        if (rt.gpu_view >= gpu_view_count(rt.snapshot)) rt.gpu_view = 0;
         clamp_team_selection(rt);
         clamp_unit_selection(rt);
         if (err_out && err_len) snprintf(err_out, err_len, "OK");
@@ -960,6 +1098,8 @@ bool record_fetched_snapshot(
         rt.last_future_skew_s = 0;
     }
 
+    if (!same_capture) history_record(rt.history, rt.snapshot);
+    if (rt.gpu_view >= gpu_view_count(rt.snapshot)) rt.gpu_view = 0;
     clamp_team_selection(rt);
     clamp_unit_selection(rt);
     if (err_out && err_len) snprintf(err_out, err_len, "OK");

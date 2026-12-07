@@ -157,6 +157,12 @@ struct TcpPortRange {
     TcpPortRange(uint16_t f, uint16_t l) : first(f), last(l) {}
 };
 
+constexpr size_t MAX_TEAM_ACCOUNTS = 4;
+constexpr size_t MAX_ACCOUNT_NAME_LEN = 32;
+constexpr size_t MAX_GPUS = 4;
+constexpr size_t MAX_GPU_NAME_LEN = 32;
+constexpr size_t HISTORY_LEN = 48;
+
 struct TeamEntry {
     char name[MAX_TEAM_NAME_LEN + 1] = {0};
     uint16_t port_first = 0;
@@ -164,6 +170,41 @@ struct TeamEntry {
     uint8_t observed_tcp_count = 0;
     TcpPortRange observed_tcp[MAX_TEAM_TCP_RANGES];
     TcpVisibility tcp_visibility = TCP_VIS_UNKNOWN;
+
+    // Optional activity fields (docs/GPU-TEAMS-CONTRACT.md). usage_present is
+    // true only when the snapshot carried accounts_total for this team.
+    bool usage_present = false;
+    uint8_t accounts_total = 0;
+    NullableU32 accounts_online;
+    uint8_t online_count = 0;
+    char online[MAX_TEAM_ACCOUNTS][MAX_ACCOUNT_NAME_LEN + 1] = {};
+    NullableU32 sessions;
+    NullableU32 gpu_procs;
+    NullableU64 gpu_mem_bytes;
+};
+
+struct GpuEntry {
+    uint8_t index = 0;
+    char name[MAX_GPU_NAME_LEN + 1] = {0};
+    NullableFloat util_pct;
+    NullableU64 mem_used_bytes;
+    NullableU64 mem_total_bytes;
+    NullableFloat power_w;
+    NullableFloat power_limit_w;
+    NullableFloat temp_c;
+    NullableFloat fan_pct;
+};
+
+// Ring buffer of the last HISTORY_LEN distinct captures. NAN marks a missing sample.
+struct MetricHistory {
+    float gpu_util[HISTORY_LEN] = {};
+    float gpu_temp[HISTORY_LEN] = {};
+    float gpu_mem_pct[HISTORY_LEN] = {};
+    float cpu_busy[HISTORY_LEN] = {};
+    float ram_pct[HISTORY_LEN] = {};
+    uint8_t count = 0;   // valid samples, 0..HISTORY_LEN
+    uint8_t head = 0;    // index of the next write
+    uint64_t last_captured_at = 0;
 };
 
 struct UnitEntry {
@@ -193,6 +234,10 @@ struct TelemetrySnapshot {
     bool teams_present = false;
     uint8_t team_count = 0;
     TeamEntry teams[MAX_TEAMS];
+    uint8_t gpu_count = 0;
+    GpuEntry gpus[MAX_GPUS];
+    bool gpu_procs_visible = false;
+    NullableU64 gpu_other_mem_bytes;
 
     bool from_network = false;
     uint32_t received_uptime_ms = 0;
@@ -253,8 +298,11 @@ struct MonitorRuntime {
     uint8_t selected_unit_idx = 0;
     uint8_t selected_unit_step = 0;
     uint32_t unit_manual_until_ms = 0;
-    uint8_t host_subpage = 0;
+    uint8_t host_subpage = 0;          // 0 info, 1 CPU/RAM history chart, 2 stick power/profile
     uint32_t host_manual_until_ms = 0;
+    uint8_t gpu_view = 0;              // see gpu_view_count()
+    uint32_t gpu_manual_until_ms = 0;
+    MetricHistory history;
     NullableFloat esp_die_temp_c;
     bool esp_die_temp_supported = false;
     int8_t active_profile = -1;  // -1 = Offline Demo, 0 = Group A, 1 = Group B
@@ -316,6 +364,23 @@ uint8_t unit_total_steps(const UnitEntry& u);
 void clamp_unit_selection(MonitorRuntime& rt);
 void step_unit_view(MonitorRuntime& rt, uint32_t now_ms);
 void step_host_view(MonitorRuntime& rt, uint32_t now_ms);
+
+// GPU page views: 0 gauges (GPU 0), 1 history chart, 2 VRAM-by-team diagram,
+// then 3..(2+gpu_count-1) gauges for GPU 1..n. Always at least 3 views.
+uint8_t gpu_view_count(const TelemetrySnapshot& snap);
+void step_gpu_view(MonitorRuntime& rt, uint32_t now_ms);
+
+// Team steps: [USAGE if usage_present][ACCOUNTS if usage_present][port ranges...][DETAIL]
+// team_has_usage_steps() tells how many leading usage steps a team has (0 or 2).
+uint8_t team_usage_steps(const TeamEntry& t);
+
+// History: append one sample when captured_at differs from the last one
+// (always appends when captured_at == 0, as the offline demo does per tick).
+void history_reset(MetricHistory& h);
+void history_record(MetricHistory& h, const TelemetrySnapshot& snap);
+// i = 0 is the oldest valid sample; returns NAN when out of range or missing.
+float history_at(const MetricHistory& h, const float* series, uint8_t i);
+NullableFloat gpu_mem_pct(const GpuEntry& g);
 
 void init_default_room_profiles(RoomProfileMeta profiles[NUM_ROOM_PROFILES]);
 bool validate_https_endpoint(const char* url, char* err_out, size_t err_len);

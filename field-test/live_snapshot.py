@@ -5,6 +5,7 @@ import io
 import json
 import math
 import os
+import re
 from pathlib import Path
 import stat
 import time
@@ -49,11 +50,62 @@ def numeric(value, low, high):
     )
 
 
+BASE_FIELDS = "schema_version profile captured_at host uptime_s boot_at cpu ram root_disk units temperatures teams"
+GPU_FIELDS = "gpus gpu_procs_visible gpu_other_mem_bytes"
+TEAM_FIELDS = "name port_first port_last observed_tcp tcp_visibility"
+ACTIVITY_FIELDS = "accounts_total accounts_online online sessions gpu_procs gpu_mem_bytes"
+GPU_ENTRY_FIELDS = "index name util_pct mem_used_bytes mem_total_bytes power_w power_limit_w temp_c fan_pct"
+ACCOUNT = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
+GPU_NAME = re.compile(r"[ -~]{1,32}")
+
+
+def nullable_whole(value, high=MAX_SAFE_INT):
+    return value is None or whole(value, 0, high)
+
+
+def verify_gpus(data):
+    """Optional GPU fields from docs/GPU-TEAMS-CONTRACT.md: all three or none."""
+    if not any(key in data for key in GPU_FIELDS.split()):
+        return
+    gpus = data["gpus"]
+    if type(gpus) is not list or len(gpus) > 4 or type(data["gpu_procs_visible"]) is not bool:
+        raise ValueError("invalid GPU list")
+    if not nullable_whole(data["gpu_other_mem_bytes"]):
+        raise ValueError("invalid GPU memory")
+    for gpu in gpus:
+        object_with(gpu, GPU_ENTRY_FIELDS)
+        if (not whole(gpu["index"], 0, 15) or type(gpu["name"]) is not str
+                or not GPU_NAME.fullmatch(gpu["name"])
+                or not nullable_whole(gpu["mem_used_bytes"]) or not nullable_whole(gpu["mem_total_bytes"])
+                or not numeric(gpu["util_pct"], 0, 100) or not numeric(gpu["fan_pct"], 0, 100)
+                or not numeric(gpu["power_w"], 0, 5000) or not numeric(gpu["power_limit_w"], 0, 5000)
+                or not numeric(gpu["temp_c"], -40, 150)):
+            raise ValueError("invalid GPU entry")
+
+
+def verify_activity(team, approved):
+    accounts = approved.get("accounts")
+    if accounts is None:
+        object_with(team, TEAM_FIELDS)
+        return
+    object_with(team, TEAM_FIELDS + " " + ACTIVITY_FIELDS)
+    online = team["online"]
+    if (not whole(team["accounts_total"], len(accounts), len(accounts))
+            or not nullable_whole(team["accounts_online"], len(accounts))
+            or type(online) is not list or len(online) > len(accounts)
+            or any(type(name) is not str or name not in accounts or not ACCOUNT.fullmatch(name) for name in online)
+            or not nullable_whole(team["sessions"]) or not nullable_whole(team["gpu_procs"])
+            or not nullable_whole(team["gpu_mem_bytes"])):
+        raise ValueError("invalid team activity")
+
+
 def verify_payload(payload, registry, captured_at):
     if type(payload) is not bytes or len(payload) > MAX_SNAPSHOT_BYTES or not payload.endswith(b"\n"):
         raise ValueError("invalid v1 body")
     data = json.loads(payload.decode("ascii"))
-    object_with(data, "schema_version profile captured_at host uptime_s boot_at cpu ram root_disk units temperatures teams")
+    has_gpu = any(key in data for key in GPU_FIELDS.split())
+    object_with(data, BASE_FIELDS + (" " + GPU_FIELDS if has_gpu else ""))
+    verify_gpus(data)
     if (not whole(data["schema_version"], 1, 1) or data["profile"] != "local"
             or data["host"] != registry["host"] or data["units"] != []
             or not whole(data["captured_at"]) or data["captured_at"] != captured_at):
@@ -75,7 +127,7 @@ def verify_payload(payload, registry, captured_at):
     if type(teams) is not list or len(teams) != len(registry["teams"]):
         raise ValueError("unexpected team count")
     for team, approved in zip(teams, registry["teams"]):
-        object_with(team, "name port_first port_last observed_tcp tcp_visibility")
+        verify_activity(team, approved)
         first, last = approved["port_first"], approved["port_last"]
         if (team["name"] != approved["name"] or not whole(team["port_first"], first, first)
                 or not whole(team["port_last"], last, last)):

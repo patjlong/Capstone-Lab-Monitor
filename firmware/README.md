@@ -68,6 +68,8 @@ Run these commands from the firmware directory containing `platformio.ini` after
    ```
    - Without `vault set-pin`, `profile set-psk` / `profile set-token` store credentials in **RAM ONLY** (cleared on reboot or `vault lock`).
    - Use `vault change-pin <old> <new>` to rotate the passphrase and reseal stored secrets; use `demo` to return to Offline Demo anytime.
+   - For an unattended room monitor, run `vault trust-device CONFIRM` (before or after setting the PSK and token) so the stick unlocks itself and reconnects after a power cycle. See the trade-off in [SECURITY-AND-PROFILES.md](docs/SECURITY-AND-PROFILES.md).
+   - With a live profile active, the stick boots straight into it and shows an empty **Awaiting transmission** screen until the first capture arrives. It never shows demo or example teams in that state. Button B on the Radar, CPU and chip-temperature pages switches between configured live labs only; the Offline Demo is reachable only with the `demo` serial command (or when no lab is configured).
 
 ## Rebuild and test without a device
 

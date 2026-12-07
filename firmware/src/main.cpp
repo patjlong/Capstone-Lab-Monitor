@@ -97,22 +97,24 @@ void handle_sticks3_buttons(uint32_t now_ms) {
             // Manual unit / port / detail subpage stepping on Units View.
             step_unit_view(g_rt, now_ms);
         } else if (g_rt.ui_page == UI_PAGE_HOST) {
-            // Manual Host/Power subpage toggle on Host View.
+            // Manual Host / history chart / power subpages on Host View.
             step_host_view(g_rt, now_ms);
+        } else if (g_rt.ui_page == UI_PAGE_TEMP_GPU) {
+            // GPU gauges -> history chart -> VRAM-by-team diagram -> extra GPUs.
+            step_gpu_view(g_rt, now_ms);
         } else {
-            // On Radar & Temperature views, short B keeps profile switching (Offline Demo -> Lab A -> Lab B).
+            // On Radar & Temperature views, short B switches between configured live labs
+            // (Lab A <-> Lab B). The offline demo is only reachable when no live lab is
+            // configured, or explicitly via the serial 'demo' command.
+            auto live_ready = [](int cand) {
+                const bool has_psk = g_profiles[cand].has_psk || g_profiles[cand].ram_psk;
+                return g_profiles[cand].ssid[0] != '\0' && has_psk &&
+                       g_profiles[cand].endpoint_url[0] != '\0' && !g_rt.vault_locked;
+            };
             int8_t next_p = -1;
             for (int step = 1; step <= 3; ++step) {
                 int cand = ((g_rt.active_profile + 1 + step) % 3) - 1;  // cycles -1, 0, 1
-                if (cand == -1) {
-                    next_p = -1;
-                    break;
-                }
-                const bool has_psk = g_profiles[cand].has_psk || g_profiles[cand].ram_psk;
-                if (g_profiles[cand].ssid[0] != '\0' &&
-                    has_psk &&
-                    g_profiles[cand].endpoint_url[0] != '\0' &&
-                    !g_rt.vault_locked) {
+                if (cand >= 0 && live_ready(cand)) {
                     next_p = static_cast<int8_t>(cand);
                     break;
                 }
@@ -181,9 +183,15 @@ void setup() {
     init_esp_die_temp_sensor();
 #endif
 
-    populate_offline_demo_snapshot(g_rt.snapshot, 0, g_rt.sim_reboot_count);
-    g_rt.summary = summarize_snapshot(g_rt.snapshot);
-    g_rt.state = STATE_OFFLINE_DEMO;
+    if (g_rt.active_profile >= 0 && g_rt.active_profile < NUM_ROOM_PROFILES) {
+        // Saved live profile: boot straight into it with no demo/example data on screen.
+        reset_live_capture_state(g_rt);
+        g_rt.state = STATE_WIFI_CONNECTING;
+    } else {
+        populate_offline_demo_snapshot(g_rt.snapshot, 0, g_rt.sim_reboot_count);
+        g_rt.summary = summarize_snapshot(g_rt.snapshot);
+        g_rt.state = STATE_OFFLINE_DEMO;
+    }
     g_last_frame_ms = millis();
 }
 
@@ -227,6 +235,7 @@ void loop() {
             last_demo_s = up_s;
             populate_offline_demo_snapshot(g_rt.snapshot, up_s, g_rt.sim_reboot_count);
             g_rt.summary = summarize_snapshot(g_rt.snapshot);
+            history_record(g_rt.history, g_rt.snapshot);
         }
     }
 

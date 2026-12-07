@@ -29,6 +29,18 @@ def digest(path):
 
 @unittest.skipUnless(sys.platform == "linux" and os.geteuid() != 0 and shutil.which("openssl"),
                      "requires non-root Linux with OpenSSL")
+
+def approved_registry(data):
+    """Registry matching a sample snapshot, with accounts for teams that report activity."""
+    teams = []
+    for team in data["teams"]:
+        entry = {k: team[k] for k in ("name", "port_first", "port_last")}
+        if "accounts_total" in team:
+            spare = [f"spare{len(teams)}x{i}" for i in range(team["accounts_total"])]
+            entry["accounts"] = (team["online"] + spare)[:team["accounts_total"]]
+        teams.append(entry)
+    return {"host": data["host"], "teams": teams}
+
 class LoopbackTLS(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -169,9 +181,7 @@ class LoopbackTLS(unittest.TestCase):
 class PayloadVerification(unittest.TestCase):
     def test_source_pin_and_failed_capture_invalidate_publication(self):
         data = json.loads((ROOT / "collector/samples/teams.json").read_bytes())
-        registry = {"host": data["host"], "teams": [
-            {k: team[k] for k in ("name", "port_first", "port_last")} for team in data["teams"]
-        ]}
+        registry = approved_registry(data)
         data["profile"] = "local"
         data["captured_at"] = int(time.time())
         with tempfile.TemporaryDirectory() as folder:
@@ -203,9 +213,7 @@ class PayloadVerification(unittest.TestCase):
 
     def test_live_fields_and_temperatures(self):
         data = json.loads((ROOT / "collector/samples/teams.json").read_bytes())
-        registry = {"host": data["host"], "teams": [
-            {k: team[k] for k in ("name", "port_first", "port_last")} for team in data["teams"]
-        ]}
+        registry = approved_registry(data)
         data["profile"] = "local"
 
         def encode(value):

@@ -23,7 +23,10 @@
     },
     "profile": {
       "type": "string",
-      "enum": ["local", "synthetic"]
+      "enum": [
+        "local",
+        "synthetic"
+      ]
     },
     "captured_at": {
       "type": "integer",
@@ -35,40 +38,118 @@
       "maxLength": 32
     },
     "uptime_s": {
-      "type": ["integer", "null"],
+      "type": [
+        "integer",
+        "null"
+      ],
       "minimum": 0,
       "maximum": 9007199254740991
     },
     "boot_at": {
-      "type": ["integer", "null"],
+      "type": [
+        "integer",
+        "null"
+      ],
       "minimum": 0,
       "maximum": 9007199254740991
     },
     "cpu": {
       "type": "object",
-      "required": ["load_1m", "load_5m", "load_15m", "busy_pct"],
+      "required": [
+        "load_1m",
+        "load_5m",
+        "load_15m",
+        "busy_pct"
+      ],
       "properties": {
-        "load_1m": { "type": ["number", "null"], "minimum": 0 },
-        "load_5m": { "type": ["number", "null"], "minimum": 0 },
-        "load_15m": { "type": ["number", "null"], "minimum": 0 },
-        "busy_pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 }
+        "load_1m": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "load_5m": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "load_15m": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "busy_pct": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100
+        }
       }
     },
     "ram": {
       "type": "object",
-      "required": ["total_bytes", "available_bytes"],
+      "required": [
+        "total_bytes",
+        "available_bytes"
+      ],
       "properties": {
-        "total_bytes": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
-        "available_bytes": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 }
+        "total_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "available_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
       }
     },
     "root_disk": {
       "type": "object",
-      "required": ["total_bytes", "used_bytes", "available_bytes"],
+      "required": [
+        "total_bytes",
+        "used_bytes",
+        "available_bytes"
+      ],
       "properties": {
-        "total_bytes": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
-        "used_bytes": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
-        "available_bytes": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 }
+        "total_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "used_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "available_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
       }
     },
     "units": {
@@ -86,11 +167,23 @@
           "tcp"
         ],
         "properties": {
-          "id": { "type": "string", "maxLength": 24 },
-          "team": { "type": "string", "maxLength": 32 },
-          "unit": { "type": "string", "maxLength": 64 },
+          "id": {
+            "type": "string",
+            "maxLength": 24
+          },
+          "team": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "unit": {
+            "type": "string",
+            "maxLength": 64
+          },
           "systemd_active_state": {
-            "type": ["string", "null"],
+            "type": [
+              "string",
+              "null"
+            ],
             "enum": [
               "active",
               "reloading",
@@ -104,24 +197,54 @@
             ]
           },
           "latest_activation_at": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "minimum": 0,
             "maximum": 9007199254740991
           },
           "activations_observed": {
-            "type": ["integer", "null"],
-            "enum": [1, null]
+            "type": [
+              "integer",
+              "null"
+            ],
+            "enum": [
+              1,
+              null
+            ]
           },
           "tcp": {
             "type": "array",
             "maxItems": 4,
             "items": {
               "type": "object",
-              "required": ["port", "listen", "attribution"],
+              "required": [
+                "port",
+                "listen",
+                "attribution"
+              ],
               "properties": {
-                "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
-                "listen": { "type": "string", "enum": ["listening", "not_listening", "unknown"] },
-                "attribution": { "type": "string", "enum": ["unit_main_pid", "unknown"] }
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "listen": {
+                  "type": "string",
+                  "enum": [
+                    "listening",
+                    "not_listening",
+                    "unknown"
+                  ]
+                },
+                "attribution": {
+                  "type": "string",
+                  "enum": [
+                    "unit_main_pid",
+                    "unknown"
+                  ]
+                }
               }
             }
           }
@@ -130,10 +253,23 @@
     },
     "temperatures": {
       "type": "object",
-      "required": ["cpu_c", "gpu_c"],
+      "required": [
+        "cpu_c",
+        "gpu_c"
+      ],
       "properties": {
-        "cpu_c": { "type": ["number", "null"] },
-        "gpu_c": { "type": ["number", "null"] }
+        "cpu_c": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_c": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
       }
     },
     "teams": {
@@ -141,19 +277,45 @@
       "maxItems": 8,
       "items": {
         "type": "object",
-        "required": ["name", "port_first", "port_last", "observed_tcp", "tcp_visibility"],
+        "required": [
+          "name",
+          "port_first",
+          "port_last",
+          "observed_tcp",
+          "tcp_visibility"
+        ],
         "properties": {
-          "name": { "type": "string", "minLength": 1, "maxLength": 48 },
-          "port_first": { "type": "integer", "minimum": 1, "maximum": 65535 },
-          "port_last": { "type": "integer", "minimum": 1, "maximum": 65535 },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48
+          },
+          "port_first": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "port_last": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
           "observed_tcp": {
             "type": "array",
             "maxItems": 50,
             "items": {
               "type": "array",
               "prefixItems": [
-                { "type": "integer", "minimum": 1, "maximum": 65535 },
-                { "type": "integer", "minimum": 1, "maximum": 65535 }
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                }
               ],
               "minItems": 2,
               "maxItems": 2
@@ -161,10 +323,166 @@
           },
           "tcp_visibility": {
             "type": "string",
-            "enum": ["complete", "partial", "unknown"]
+            "enum": [
+              "complete",
+              "partial",
+              "unknown"
+            ]
+          },
+          "accounts_total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4
+          },
+          "accounts_online": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 4
+          },
+          "online": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z_][a-z0-9_-]{0,31}$"
+            }
+          },
+          "sessions": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1024
+          },
+          "gpu_procs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 256
+          },
+          "gpu_mem_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "dependentRequired": {
+          "accounts_total": [
+            "accounts_online",
+            "online",
+            "sessions",
+            "gpu_procs",
+            "gpu_mem_bytes"
+          ]
+        }
+      }
+    },
+    "gpus": {
+      "type": "array",
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "required": [
+          "index",
+          "name",
+          "util_pct",
+          "mem_used_bytes",
+          "mem_total_bytes",
+          "power_w",
+          "power_limit_w",
+          "temp_c",
+          "fan_pct"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "pattern": "^[ -~]+$"
+          },
+          "util_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 100
+          },
+          "mem_used_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "mem_total_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "power_w": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 5000
+          },
+          "power_limit_w": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 5000
+          },
+          "temp_c": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": -40,
+            "maximum": 150
+          },
+          "fan_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 100
           }
         }
       }
+    },
+    "gpu_procs_visible": {
+      "type": "boolean"
+    },
+    "gpu_other_mem_bytes": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 9007199254740991
     }
   }
 }

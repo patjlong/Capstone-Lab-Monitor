@@ -40,6 +40,15 @@ public:
     // Rotate passphrase while preserving all profile metadata and re-wrapping NVS secrets.
     bool change_vault_pin(const char* old_passphrase, const char* new_passphrase, char* err_out = nullptr, size_t err_len = 0);
 
+    // Trusted-device mode (opt-in, explicit CONFIRM): replaces the vault passphrase with a
+    // random hardware-RNG passphrase kept in this stick's NVS so the vault unlocks itself at
+    // boot and live sync survives power cycles. Anyone holding the physical stick can then
+    // read its secrets; untrust_device() removes the stored passphrase (vault boots LOCKED).
+    // current_passphrase is required only when a passphrase is already configured.
+    bool trust_device(const char* current_passphrase, RoomProfileMeta profiles[NUM_ROOM_PROFILES], char* err_out = nullptr, size_t err_len = 0);
+    bool untrust_device();
+    bool is_trusted_device() const { return trusted_device_; }
+
     // Lab profiles (0 = Lab A, 1 = Lab B)
     bool load_profiles(RoomProfileMeta out[NUM_ROOM_PROFILES], int8_t& active_profile);
     bool save_profile_meta(const RoomProfileMeta& meta);
@@ -68,6 +77,7 @@ public:
 private:
     bool pin_configured_ = false;
     bool unlocked_ = false;
+    bool trusted_device_ = false;
     uint8_t active_slot_ = 0;
     char active_pin_[64] = {0};
 

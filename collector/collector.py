@@ -31,6 +31,17 @@ NVIDIA_SMI_PATHS = (Path("/usr/bin/nvidia-smi"), Path("/bin/nvidia-smi"),
                     Path("/usr/lib/wsl/lib/nvidia-smi"))
 NVIDIA_SMI_TIMEOUT_SECONDS = 1
 MAX_NVIDIA_BYTES = 1024
+MAX_NVIDIA_QUERY_BYTES = 4096
+NVIDIA_QUERY_TIMEOUT_SECONDS = 3
+NVIDIA_NULLS = frozenset(("", "N/A", "[N/A]", "[Not Supported]", "Not Supported", "[Unknown Error]"))
+MAX_GPUS = 4
+MAX_GPU_PROCESSES = 256
+MAX_TEAM_ACCOUNTS = 4
+UTMP_PATH = Path("/var/run/utmp")
+UTMP_RECORD_BYTES = 384  # glibc struct utmp on x86_64 and aarch64
+MAX_UTMP_BYTES = UTMP_RECORD_BYTES * 1024
+UTMP_USER_PROCESS = 7
+MIB = 1 << 20
 GPU_HWMON_DRIVERS = frozenset(("amdgpu", "nouveau", "i915"))
 SYSTEMD_PROPERTIES = (
     "Id", "LoadState", "ActiveState", "ActiveEnterTimestamp",
@@ -48,6 +59,8 @@ TEMPERATURE = re.compile(r"-?[0-9]{1,6}")
 PACKAGE_LABEL = re.compile(r"Package id [0-9]+")
 INODE = re.compile(r"[0-9]{1,20}")
 SOCKET_LINK = re.compile(r"socket:\[([1-9][0-9]{0,19})\]")
+ACCOUNT = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
+GPU_NAME = re.compile(r"[ -~]{1,32}")
 UTC_TIMESTAMP = re.compile(r"[A-Za-z]{3} [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} UTC")
 
 
@@ -122,9 +135,18 @@ def load_registry(path):
         raise ValueError(f"registry allows at most {MAX_TEAMS} teams")
     names = set()
     assigned_ports = set()
+    accounts_seen = set()
     for index, team in enumerate(teams, 1):
-        if not isinstance(team, dict) or team.keys() != {"name", "port_first", "port_last"}:
-            raise ValueError(f"team {index} requires name, port_first and port_last")
+        if not isinstance(team, dict) or team.keys() - {"accounts"} != {"name", "port_first", "port_last"}:
+            raise ValueError(f"team {index} requires name, port_first and port_last, with optional accounts")
+        if "accounts" in team:
+            accounts = team["accounts"]
+            if (not isinstance(accounts, list) or len(accounts) > MAX_TEAM_ACCOUNTS
+                    or not all(matches(ACCOUNT, account) for account in accounts)
+                    or len(set(accounts)) != len(accounts) or not accounts_seen.isdisjoint(accounts)):
+                raise ValueError(f"team {index} accounts must be up to {MAX_TEAM_ACCOUNTS} unique Linux "
+                                 "usernames not listed by another team")
+            accounts_seen.update(accounts)
         name, first, last = team["name"], team["port_first"], team["port_last"]
         if not matches(LABEL, name) or name in names:
             raise ValueError(f"team {index} requires a valid, unique name")
@@ -239,12 +261,13 @@ def parse_temperature(raw, scale):
     return None
 
 
-def read_nvidia_temperature():
+def run_nvidia(arguments, limit=MAX_NVIDIA_BYTES, timeout=NVIDIA_SMI_TIMEOUT_SECONDS):
+    """Run one fixed nvidia-smi query with a time and byte bound. Return ASCII text or None."""
     binary = next((path for path in NVIDIA_SMI_PATHS if path.is_file()), None)
     if binary is None or os.geteuid() == 0:
         return None
-    command = [str(binary), "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"]
-    deadline = time.monotonic() + NVIDIA_SMI_TIMEOUT_SECONDS
+    command = [str(binary), *arguments]
+    deadline = time.monotonic() + timeout
     output = bytearray()
     try:
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -252,18 +275,17 @@ def read_nvidia_temperature():
             try:
                 with selectors.DefaultSelector() as selector:
                     selector.register(process.stdout, selectors.EVENT_READ)
-                    while len(output) <= MAX_NVIDIA_BYTES:
+                    while len(output) <= limit:
                         remaining = deadline - time.monotonic()
                         if remaining <= 0 or not selector.select(remaining):
                             return None
-                        chunk = os.read(process.stdout.fileno(), MAX_NVIDIA_BYTES + 1 - len(output))
+                        chunk = os.read(process.stdout.fileno(), limit + 1 - len(output))
                         if not chunk:
                             break
                         output.extend(chunk)
-                if len(output) > MAX_NVIDIA_BYTES or process.wait(timeout=max(0, deadline - time.monotonic())) != 0:
+                if len(output) > limit or process.wait(timeout=max(0, deadline - time.monotonic())) != 0:
                     return None
-                values = (parse_temperature(line, 1) for line in output.decode("ascii").splitlines())
-                return max((value for value in values if value is not None), default=None)
+                return output.decode("ascii")
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -272,7 +294,246 @@ def read_nvidia_temperature():
     return None
 
 
-def read_temperatures(sysfs):
+def read_nvidia_temperature():
+    output = run_nvidia(["--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"])
+    if output is None:
+        return None
+    values = (parse_temperature(line, 1) for line in output.splitlines())
+    return max((value for value in values if value is not None), default=None)
+
+
+GPU_QUERY = ("--query-gpu=index,name,utilization.gpu,memory.used,memory.total,power.draw,"
+             "power.limit,temperature.gpu,fan.speed", "--format=csv,noheader,nounits")
+GPU_APPS_QUERY = ("--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits")
+
+
+def nvidia_number(value, low, high):
+    value = value.strip()
+    if value in NVIDIA_NULLS:
+        return None
+    try:
+        parsed = float(value)
+    except ValueError:
+        return None
+    return parsed if math.isfinite(parsed) and low <= parsed <= high else None
+
+
+def nvidia_mib(value):
+    mib = nvidia_number(value, 0, MAX_SAFE_INT // MIB)
+    return int(round(mib * MIB)) if mib is not None else None
+
+
+def parse_gpus(output):
+    """Parse the fixed GPU query. Return up to MAX_GPUS entries, or None if nothing usable."""
+    gpus = []
+    for line in (output or "").splitlines():
+        index, sep, rest = line.partition(",")
+        fields = rest.rsplit(",", 7)
+        if not sep or len(fields) != 8 or not matches(DECIMAL, index.strip()) or int(index) > 15:
+            continue
+        name = fields[0].strip()[:32].strip()
+        util, used, total, power, limit, temp, fan = fields[1:]
+        used_bytes, total_bytes = nvidia_mib(used), nvidia_mib(total)
+        if used_bytes is not None and total_bytes is not None and used_bytes > total_bytes:
+            used_bytes = None
+        gpus.append({
+            "index": int(index),
+            "name": name if matches(GPU_NAME, name) else "GPU",
+            "util_pct": nvidia_number(util, 0, 100),
+            "mem_used_bytes": used_bytes,
+            "mem_total_bytes": total_bytes,
+            "power_w": nvidia_number(power, 0, 5000),
+            "power_limit_w": nvidia_number(limit, 0, 5000),
+            "temp_c": parse_temperature(temp, 1),
+            "fan_pct": nvidia_number(fan, 0, 100),
+        })
+        if len(gpus) == MAX_GPUS:
+            break
+    return gpus or None
+
+
+def parse_gpu_apps(output):
+    """Parse the compute-apps query into (pid, bytes or None) pairs, or None if malformed."""
+    apps = []
+    for line in output.splitlines():
+        if not line.strip():
+            continue
+        pid, sep, memory = line.partition(",")
+        pid = pid.strip()
+        if not sep or not matches(DECIMAL, pid) or len(pid) > 10 or len(apps) >= MAX_GPU_PROCESSES:
+            return None
+        apps.append((int(pid), nvidia_mib(memory)))
+    return apps
+
+
+def process_uid(proc, pid):
+    raw = read_text(proc / str(pid) / "status", 32768) or ""
+    for line in raw.splitlines():
+        fields = line.split()
+        if fields[:1] == ["Uid:"] and len(fields) >= 2:
+            return as_uint(fields[1])
+    return None
+
+
+def lookup_user(uid):
+    try:
+        import pwd
+        return pwd.getpwuid(uid).pw_name
+    except (ImportError, KeyError, OverflowError):
+        return None
+
+
+def gpu_process_owners(proc, apps, user_lookup):
+    """Map each GPU process to its owning username (or None when unknown)."""
+    owners = []
+    names = {}
+    for pid, memory in apps:
+        uid = process_uid(proc, pid)
+        if uid is not None and uid not in names:
+            names[uid] = user_lookup(uid)
+        owners.append((names.get(uid) if uid is not None else None, memory))
+    return owners
+
+
+def read_utmp_sessions(path):
+    """Count USER_PROCESS login records per username. Return None if utmp is unreadable."""
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(MAX_UTMP_BYTES + 1)
+    except OSError:
+        return None
+    if len(data) > MAX_UTMP_BYTES or len(data) % UTMP_RECORD_BYTES:
+        return None
+    sessions = {}
+    for offset in range(0, len(data), UTMP_RECORD_BYTES):
+        record = data[offset:offset + UTMP_RECORD_BYTES]
+        if int.from_bytes(record[0:2], "little", signed=True) != UTMP_USER_PROCESS:
+            continue
+        # ut_type(2) pad(2) ut_pid(4) ut_line[32] ut_id[4] ut_user[32]; ut_host is never read.
+        user = record[44:76].split(b"\0", 1)[0].decode("ascii", "replace")
+        if matches(ACCOUNT, user):
+            sessions[user] = sessions.get(user, 0) + 1
+    return sessions
+
+
+SSHD_TITLE = re.compile(rb"sshd(?:-session)?: ([a-z_][a-z0-9_-]{0,31})@")
+MAX_PROC_SCAN = 32768
+
+
+def read_sshd_sessions(proc, accounts, user_lookup):
+    """Count per-user sshd session processes ("sshd: alice@pts/0" or "@notty").
+
+    utmp misses non-interactive SSH such as VS Code Remote-SSH, so each
+    unprivileged sshd child, which runs as the logged-in user, counts as one
+    session. Only registry accounts are counted. Returns None if /proc is unreadable.
+    """
+    wanted = set(accounts)
+    sessions = {}
+    names = {}
+    try:
+        entries = os.scandir(proc)
+    except OSError:
+        return None
+    with entries:
+        for index, entry in enumerate(entries):
+            if index >= MAX_PROC_SCAN:
+                break
+            if not entry.name.isdigit():
+                continue
+            try:
+                with open(os.path.join(entry.path, "cmdline"), "rb") as stream:
+                    title = stream.read(128)
+            except OSError:
+                continue
+            match = SSHD_TITLE.match(title)
+            if not match:
+                continue
+            user = match[1].decode("ascii")
+            if user not in wanted:
+                continue
+            uid = process_uid(proc, entry.name)
+            if uid is None:
+                continue
+            if uid not in names:
+                names[uid] = user_lookup(uid)
+            # The privileged monitor runs as root; only the user-owned child counts.
+            if names[uid] == user:
+                sessions[user] = sessions.get(user, 0) + 1
+    return sessions
+
+
+LOGIND_SESSIONS_PATH = Path("/run/systemd/sessions")
+MAX_LOGIND_SESSIONS = 4096
+MAX_LOGIND_FILE_BYTES = 4096
+
+
+def read_logind_sessions(path):
+    """Count live systemd-logind login sessions per username.
+
+    Newer distributions (for example Ubuntu 25.04 and later) no longer write
+    utmp, so logind's world-readable session state files are the login record.
+    Only CLASS=user sessions count (not the per-user systemd manager), and
+    sessions that are closing are skipped. Returns None if the directory is
+    unreadable or absent.
+    """
+    sessions = {}
+    try:
+        entries = os.scandir(path)
+    except OSError:
+        return None
+    with entries:
+        for index, entry in enumerate(entries):
+            if index >= MAX_LOGIND_SESSIONS:
+                break
+            if entry.name.startswith(".") or not entry.is_file(follow_symlinks=False):
+                continue
+            try:
+                with open(entry.path, "rb") as stream:
+                    raw = stream.read(MAX_LOGIND_FILE_BYTES)
+            except OSError:
+                continue
+            fields = {}
+            for line in raw.decode("ascii", "replace").splitlines():
+                key, sep, value = line.partition("=")
+                if sep:
+                    fields[key] = value
+            user = fields.get("USER", "")
+            if fields.get("CLASS") != "user" or fields.get("STATE") == "closing" or not matches(ACCOUNT, user):
+                continue
+            sessions[user] = sessions.get(user, 0) + 1
+    return sessions
+
+
+def merge_sessions(utmp_sessions, sshd_sessions, logind_sessions=None):
+    # utmp (or, where utmp no longer exists, logind) decides whether logins are
+    # observable at all; sshd only adds sessions they miss.
+    base = utmp_sessions if utmp_sessions is not None else logind_sessions
+    if base is None:
+        return None
+    merged = dict(base)
+    for user, count in (sshd_sessions or {}).items():
+        merged[user] = max(merged.get(user, 0), count)
+    return merged
+
+
+def team_activity(accounts, sessions, owners):
+    online = [account for account in accounts if sessions and sessions.get(account)] if sessions is not None else []
+    activity = {
+        "accounts_total": len(accounts),
+        "accounts_online": len(online) if sessions is not None else None,
+        "online": online,
+        "sessions": sum(sessions.get(account, 0) for account in accounts) if sessions is not None else None,
+        "gpu_procs": None,
+        "gpu_mem_bytes": None,
+    }
+    if owners is not None:
+        mine = [memory for owner, memory in owners if owner in accounts]
+        activity["gpu_procs"] = len(mine)
+        activity["gpu_mem_bytes"] = None if None in mine else sum(mine)
+    return activity
+
+
+def read_temperatures(sysfs, nvidia_fallback=None):
     cpu, gpu = [], []
     for device in (sysfs / "class/hwmon").glob("hwmon[0-9]*"):
         name = (read_text(device / "name", 128) or "").strip()
@@ -289,7 +550,9 @@ def read_temperatures(sysfs):
             cpu.append(parse_temperature(read_text(zone / "temp", 128), 1000))
     cpu_c = max((value for value in cpu if value is not None), default=None)
     gpu_c = max((value for value in gpu if value is not None), default=None)
-    return {"cpu_c": cpu_c, "gpu_c": read_nvidia_temperature() if gpu_c is None else gpu_c}
+    if gpu_c is None:
+        gpu_c = read_nvidia_temperature() if nvidia_fallback is None else nvidia_fallback()
+    return {"cpu_c": cpu_c, "gpu_c": gpu_c}
 
 
 def read_tcp_listeners(path, address_digits, declared_ports):
@@ -443,11 +706,15 @@ def collect_teams(teams, tcp4, tcp6):
                 runs[-1][1] = port
             else:
                 runs.append([port, port])
-        result.append(dict(team, observed_tcp=runs, tcp_visibility=visibility))
+        result.append({"name": team["name"], "port_first": team["port_first"], "port_last": team["port_last"],
+                       "observed_tcp": runs, "tcp_visibility": visibility})
     return result
 
 
-def collect(registry, proc=Path("/proc"), sysfs=Path("/sys")):
+def collect(registry, proc=Path("/proc"), sysfs=Path("/sys"), utmp=UTMP_PATH, nvidia=None, user_lookup=None,
+            logind=LOGIND_SESSIONS_PATH):
+    nvidia = run_nvidia if nvidia is None else nvidia
+    user_lookup = lookup_user if user_lookup is None else user_lookup
     first, _ = read_cpu_stat(proc)
     time.sleep(CPU_SAMPLE_SECONDS)
     second, boot = read_cpu_stat(proc)
@@ -464,7 +731,26 @@ def collect(registry, proc=Path("/proc"), sysfs=Path("/sys")):
     tcp6 = read_tcp_listeners(proc / "self" / "net" / "tcp6", 32, declared) if declared else None
     systemctl = next((path for path in SYSTEMCTL_PATHS if path.is_file()), None) if configured_units else None
     units = [collect_unit(proc, systemctl, unit, tcp4, tcp6) for unit in configured_units]
-    temperatures = read_temperatures(sysfs)
+    gpu_output = nvidia(list(GPU_QUERY), MAX_NVIDIA_QUERY_BYTES, NVIDIA_QUERY_TIMEOUT_SECONDS)
+    gpus = parse_gpus(gpu_output) if gpu_output is not None else None
+    gpu_temps = [gpu["temp_c"] for gpu in gpus or () if gpu["temp_c"] is not None]
+    if gpus is not None:
+        # The GPU query already ran; reuse it instead of a second nvidia-smi call.
+        temperatures = read_temperatures(sysfs, lambda: max(gpu_temps, default=None))
+    else:
+        temperatures = read_temperatures(sysfs)
+    tracked = any("accounts" in team for team in teams)
+    owners = None
+    if gpus is not None and tracked:
+        apps_output = nvidia(list(GPU_APPS_QUERY), MAX_NVIDIA_QUERY_BYTES, NVIDIA_QUERY_TIMEOUT_SECONDS)
+        apps = parse_gpu_apps(apps_output) if apps_output is not None else None
+        owners = gpu_process_owners(proc, apps, user_lookup) if apps is not None else None
+    sessions = None
+    if tracked:
+        accounts = [account for team in teams for account in team.get("accounts", [])]
+        utmp_sessions = read_utmp_sessions(utmp)
+        logind_sessions = read_logind_sessions(logind) if utmp_sessions is None else None
+        sessions = merge_sessions(utmp_sessions, read_sshd_sessions(proc, accounts, user_lookup), logind_sessions)
     snapshot = {
         "schema_version": SCHEMA_VERSION,
         "profile": "local",
@@ -481,6 +767,20 @@ def collect(registry, proc=Path("/proc"), sysfs=Path("/sys")):
     }
     if "teams" in registry:
         snapshot["teams"] = collect_teams(teams, tcp4, tcp6)
+        for entry, team in zip(snapshot["teams"], teams):
+            if "accounts" in team:
+                entry.update(team_activity(team["accounts"], sessions, owners))
+    if gpus is not None:
+        snapshot["gpus"] = gpus
+    if gpus is not None or tracked:
+        snapshot["gpu_procs_visible"] = owners is not None
+        if owners is not None:
+            accounts = {account for team in teams for account in team.get("accounts", ())}
+            other = [memory for owner, memory in owners if owner not in accounts]
+            snapshot["gpu_other_mem_bytes"] = None if None in other else sum(other)
+        else:
+            snapshot["gpu_other_mem_bytes"] = None
+    if "teams" in registry:
         # Keep all team assignments and v1 fields. Trim highest runs from the
         # most fragmented team first (registry order breaks ties).
         while len(snapshot_bytes(snapshot)) > MAX_SNAPSHOT_BYTES:
@@ -489,6 +789,14 @@ def collect(registry, proc=Path("/proc"), sysfs=Path("/sys")):
                 break
             team["observed_tcp"].pop()
             team["tcp_visibility"] = "partial"
+    # Then drop listed online names (counts stay), then GPUs beyond the first.
+    while len(snapshot_bytes(snapshot)) > MAX_SNAPSHOT_BYTES:
+        team = max(snapshot.get("teams", ()), key=lambda item: len(item.get("online", ())), default=None)
+        if team is None or not team.get("online"):
+            break
+        team["online"].pop()
+    while len(snapshot_bytes(snapshot)) > MAX_SNAPSHOT_BYTES and len(snapshot.get("gpus", ())) > 1:
+        snapshot["gpus"].pop()
     return snapshot
 
 

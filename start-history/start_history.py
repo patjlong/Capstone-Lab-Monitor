@@ -63,7 +63,11 @@ def load_registry(path):
         raise ValueError("invalid teams")
     names, assigned_ports = set(), set()
     for team in teams:
-        if not isinstance(team, dict) or team.keys() != {"name", "port_first", "port_last"}:
+        # "accounts" belongs to the collector's activity view; validate its shape only.
+        if (not isinstance(team, dict) or team.keys() - {"accounts"} != {"name", "port_first", "port_last"}
+                or not isinstance(team.get("accounts", []), list) or len(team.get("accounts", [])) > 4
+                or not all(isinstance(a, str) and re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", a)
+                           for a in team.get("accounts", []))):
             raise ValueError("invalid team entry")
         name, first, last = team["name"], team["port_first"], team["port_last"]
         if (not matches(LABEL, name) or name in names or type(first) is not int or type(last) is not int

@@ -270,7 +270,7 @@ class SnapshotTests(unittest.TestCase):
                 patch.object(c.os, "scandir") as scandir, \
                 patch.object(c.os, "readlink", side_effect=lambda name: f"socket:[{name}]"):
             scandir.return_value.__enter__.side_effect = lambda: scan(scandir.call_args.args[0])
-            snapshot = c.collect(c.load_registry(REGISTRY), PROC)
+            snapshot = c.collect(c.load_registry(REGISTRY), PROC, nvidia=lambda *args: None)
         sleep.assert_called_once_with(0.25)
         self.assertEqual(3, command.call_count)
         self.assertEqual("local", snapshot["profile"])
@@ -284,7 +284,7 @@ class SnapshotTests(unittest.TestCase):
                 patch.object(c, "SYSTEMCTL_PATHS", ()), patch.object(c.time, "sleep"), \
                 patch.object(c.time, "time", return_value=1785589200), \
                 patch.object(c.os, "statvfs", side_effect=PermissionError, create=True):
-            snapshot = c.collect(c.load_registry(REGISTRY), Path(directory), Path(directory))
+            snapshot = c.collect(c.load_registry(REGISTRY), Path(directory), Path(directory), nvidia=lambda *args: None)
         snapshot["profile"] = "synthetic"
         self.assertEqual({"cpu_c": None, "gpu_c": None}, snapshot.pop("temperatures"))
         self.assertEqual((SAMPLES / "unavailable.json").read_bytes().replace(b"\r\n", b"\n"),
@@ -302,7 +302,7 @@ class SnapshotTests(unittest.TestCase):
                 patch.object(c.os, "statvfs", side_effect=PermissionError, create=True):
             path = Path(directory) / "registry.json"
             path.write_text(json.dumps(registry), encoding="ascii")
-            snapshot = c.collect(c.load_registry(path), Path(directory), Path(directory))
+            snapshot = c.collect(c.load_registry(path), Path(directory), Path(directory), nvidia=lambda *args: None)
         for unit in snapshot["units"]:
             unit.update(systemd_active_state="deactivating", latest_activation_at=9999999999, activations_observed=1)
             for port in unit["tcp"]:

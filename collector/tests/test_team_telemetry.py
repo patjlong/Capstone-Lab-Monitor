@@ -61,10 +61,10 @@ class TeamTelemetryTests(unittest.TestCase):
                 "self/net/tcp6": tcp_table("tcp6", [61000, 61170, 61171, 61172, 61199, 61600]),
                 "123/net/tcp": tcp_table("tcp", [61201]),
             })
-            snapshot = c.collect(registry, proc)
-            no_tables = c.collect(registry, proc / "123")  # No self/net tables in this tree.
+            snapshot = c.collect(registry, proc, nvidia=lambda *args: None)
+            no_tables = c.collect(registry, proc / "123", nvidia=lambda *args: None)  # No self/net tables in this tree.
             write_files(proc, {"self/net/tcp6": "malformed"})
-            one_family = c.collect(registry, proc)
+            one_family = c.collect(registry, proc, nvidia=lambda *args: None)
         systemd.assert_not_called()
         self.assertEqual([], snapshot["units"])
         self.assertEqual(["complete"] * 6, [team["tcp_visibility"] for team in snapshot["teams"]])
@@ -96,8 +96,8 @@ class TeamTelemetryTests(unittest.TestCase):
                                                                "available_bytes": 0}), \
                 patch.object(c, "read_temperatures", return_value={"cpu_c": 150.0, "gpu_c": -39.999}), \
                 patch.object(c.time, "sleep"), patch.object(c.time, "time", return_value=1785589200):
-            bounded = c.collect(registry, PROC)
-            legacy = c.collect({"host": registry["host"], "units": units}, PROC)
+            bounded = c.collect(registry, PROC, nvidia=lambda *args: None)
+            legacy = c.collect({"host": registry["host"], "units": units}, PROC, nvidia=lambda *args: None)
         self.assertLessEqual(len(c.encode_snapshot(bounded)), 8192)
         self.assertEqual(legacy, {key: value for key, value in bounded.items() if key != "teams"})
         full = c.collect_teams(teams, ports, {})

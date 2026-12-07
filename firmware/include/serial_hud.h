@@ -13,6 +13,9 @@ enum SerialMode : uint8_t {
     SERIAL_MODE_JSON = 2
 };
 
+// Prints [GPU] and [TEAMUSE] lines for the current snapshot (serial `gpu status`).
+void print_gpu_status(const MonitorRuntime& rt);
+
 class SerialHUD {
 public:
     void begin();

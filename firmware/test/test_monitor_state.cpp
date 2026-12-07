@@ -1171,7 +1171,9 @@ void test_optional_teams_and_temperatures_json_validation() {
         TEST_ASSERT_TRUE(parse_telemetry_json(collector_teams.c_str(), collector_teams.size(),
                                              1000, collector, err, sizeof(err)));
         TEST_ASSERT_TRUE(collector.temperatures.present);
-        TEST_ASSERT_FALSE(collector.temperatures.gpu_c.valid);
+        TEST_ASSERT_TRUE(collector.temperatures.gpu_c.valid);
+        TEST_ASSERT_EQUAL_UINT8(1, collector.gpu_count);
+        TEST_ASSERT_FLOAT_WITHIN(0.05f, collector.gpus[0].temp_c.value, collector.temperatures.gpu_c.value);
         TEST_ASSERT_TRUE(collector.teams_present);
         bool found_empty_partial = false;
         for (uint8_t i = 0; i < collector.team_count; ++i) {
@@ -1254,6 +1256,9 @@ void test_manual_team_browsing_temperature_views_and_usb_nav() {
     rt.summary = summarize_snapshot(rt.snapshot);
     TEST_ASSERT_EQUAL_UINT8(6, rt.snapshot.team_count);
     TEST_ASSERT_TRUE(rt.snapshot.temperatures.present);
+    // This test covers the range-only team layout (collectors without accounts);
+    // test_gpu_team_activity_model_and_parser covers the usage steps.
+    for (uint8_t i = 0; i < rt.snapshot.team_count; ++i) rt.snapshot.teams[i].usage_present = false;
 
     // Step past 2s boot hyperspace
     ui.render_frame(hal, rt, 100, 0.03f);
@@ -1367,11 +1372,24 @@ void test_manual_team_browsing_temperature_views_and_usb_nav() {
     TEST_ASSERT_TRUE(Serial.tx.find("mcu_die=38.4C(measured)") != std::string::npos);
 
     // `page cpu` + `btn b` outside team view switches profile to 0!
+    static TelemetrySnapshot before_switch;
+    before_switch = rt.snapshot;
+    const uint8_t team_idx_before = rt.selected_team_idx;
+    const uint8_t team_step_before = rt.selected_team_step;
     Serial.clear_output();
     Serial.feed_input("page cpu\nbtn b\n");
     hud.poll_input(rt, profiles, cfg, hal, vault, net, gen, sync_req, 51000);
     TEST_ASSERT_EQUAL_UINT8(UI_PAGE_TEMP_CPU, rt.ui_page);
     TEST_ASSERT_EQUAL_INT(0, rt.active_profile);
+    // The live profile starts empty ("awaiting transmission"): no demo/example teams carried over.
+    TEST_ASSERT_EQUAL_UINT8(0, rt.snapshot.team_count);
+    TEST_ASSERT_EQUAL_UINT8(0, rt.snapshot.unit_count);
+    TEST_ASSERT_FALSE(rt.snapshot.from_network);
+    // Stand in a received capture for the status/JSON checks below.
+    rt.snapshot = before_switch;
+    rt.summary = summarize_snapshot(rt.snapshot);
+    rt.selected_team_idx = team_idx_before;
+    rt.selected_team_step = team_step_before;
 
     // `status` and `mode json` expose selected team/range & measurement sources
     Serial.clear_output();
@@ -1538,13 +1556,13 @@ void test_ui_typography_bounds_collisions_and_all_states() {
             g_m5_mock.log.text_runs.clear();
             ui.render_frame(hal, rt, 5000 + ti * 20U + st, 0.03f);
             assert_rendered_frame_clean(UI_PAGE_TEAMS, false, true);
-            if (ti == 2 && st == 0 &&
+            if (ti == 2 && st == team_usage_steps(rt.snapshot.teams[ti]) &&
                 contains_text(g_m5_mock.log.texts, "Team Charlie-Extended-Ga") &&
                 contains_text(g_m5_mock.log.texts, "teway-Node")) {
                 saw_charlie_full = true;
             }
-            if (ti == 3 && st == 0 && contains_text(g_m5_mock.log.texts, "NONE")) saw_none = true;
-            if (ti == 4 && st == 0 && contains_text(g_m5_mock.log.texts, "UNKNOWN")) saw_unknown = true;
+            if (ti == 3 && st == team_usage_steps(rt.snapshot.teams[ti]) && contains_text(g_m5_mock.log.texts, "NONE")) saw_none = true;
+            if (ti == 4 && st == team_usage_steps(rt.snapshot.teams[ti]) && contains_text(g_m5_mock.log.texts, "UNKNOWN")) saw_unknown = true;
         }
     }
     TEST_ASSERT_TRUE(saw_charlie_full);
@@ -1622,7 +1640,8 @@ void test_ui_typography_bounds_collisions_and_all_states() {
     ui.render_frame(hal, rt, 8000, 0.03f);
     assert_rendered_frame_clean(UI_PAGE_HOST, false, true);
 
-    step_host_view(rt, 8100);
+    step_host_view(rt, 8100);  // CPU/RAM history chart
+    step_host_view(rt, 8100);  // stick power and profile
     rt.battery_pct = -1;
     rt.battery_mv = -1;
     rt.vault_locked = true;
@@ -1685,6 +1704,198 @@ void test_ui_typography_bounds_collisions_and_all_states() {
     TEST_ASSERT_TRUE(contains_text(g_m5_mock.log.texts, "shared PSK"));
 }
 
+// --- GPU metrics, team activity, history ring and navigation ---
+
+void test_trusted_device_auto_unlock_and_live_boot_without_demo() {
+    HostNvsStore::clear_all();
+    RoomProfileMeta profiles[NUM_ROOM_PROFILES];
+    init_default_room_profiles(profiles);
+    char err[96] = {0};
+
+    CredVault vault;
+    TEST_ASSERT_TRUE(vault.begin());
+    TEST_ASSERT_FALSE(vault.is_trusted_device());
+    TEST_ASSERT_TRUE(vault.store_secret(0, "psk", "SharedLabSecret123"));
+    TEST_ASSERT_TRUE(vault.store_secret(0, "tok", "tok_abcdefghijklmnopqrstuvwxyz012345"));
+
+    // First trust with no passphrase: seals RAM secrets under a random on-stick passphrase.
+    TEST_ASSERT_TRUE(vault.trust_device(nullptr, profiles, err, sizeof(err)));
+    TEST_ASSERT_TRUE(vault.is_trusted_device());
+    TEST_ASSERT_TRUE(vault.is_unlocked());
+    TEST_ASSERT_TRUE(HostNvsStore::db()["llm_vault"].count("auto_pin") > 0);
+
+    // Power cycle: unlocks itself and secrets survive.
+    CredVault rebooted;
+    TEST_ASSERT_TRUE(rebooted.begin());
+    TEST_ASSERT_TRUE(rebooted.is_trusted_device());
+    TEST_ASSERT_TRUE(rebooted.is_unlocked());
+    char buf[160] = {0};
+    TEST_ASSERT_TRUE(rebooted.load_secret(0, "psk", buf, sizeof(buf)));
+    TEST_ASSERT_EQUAL_STRING("SharedLabSecret123", buf);
+    TEST_ASSERT_TRUE(rebooted.load_secret(0, "tok", buf, sizeof(buf)));
+    TEST_ASSERT_EQUAL_STRING("tok_abcdefghijklmnopqrstuvwxyz012345", buf);
+    secure_zero(buf, sizeof(buf));
+
+    // Re-trusting a trusted, unlocked device rotates without the old passphrase.
+    TEST_ASSERT_TRUE(rebooted.trust_device(nullptr, profiles, err, sizeof(err)));
+    CredVault rebooted2;
+    TEST_ASSERT_TRUE(rebooted2.begin());
+    TEST_ASSERT_TRUE(rebooted2.is_unlocked());
+    TEST_ASSERT_TRUE(rebooted2.load_secret(0, "psk", buf, sizeof(buf)));
+    TEST_ASSERT_EQUAL_STRING("SharedLabSecret123", buf);
+
+    // Untrust: next boot is LOCKED, secrets stay sealed.
+    TEST_ASSERT_TRUE(rebooted2.untrust_device());
+    CredVault rebooted3;
+    TEST_ASSERT_TRUE(rebooted3.begin());
+    TEST_ASSERT_TRUE(rebooted3.has_pin());
+    TEST_ASSERT_FALSE(rebooted3.is_unlocked());
+    TEST_ASSERT_FALSE(rebooted3.is_trusted_device());
+    // A user passphrase vault needs the current passphrase to become trusted.
+    TEST_ASSERT_FALSE(rebooted3.trust_device(nullptr, profiles, err, sizeof(err)));
+    TEST_ASSERT_FALSE(rebooted3.trust_device("WrongPassphrase#9", profiles, err, sizeof(err)));
+
+    // Wipe removes auto-unlock too.
+    TEST_ASSERT_TRUE(rebooted3.wipe_secrets_only());
+    TEST_ASSERT_FALSE(HostNvsStore::db()["llm_vault"].count("auto_pin") > 0);
+
+    // Switching to a live profile never leaves demo/example teams on screen.
+    MonitorRuntime rt;
+    populate_offline_demo_snapshot(rt.snapshot, 10, 0);
+    TEST_ASSERT_TRUE(rt.snapshot.team_count > 0);
+    rt.active_profile = 0;
+    reset_live_capture_state(rt);
+    TEST_ASSERT_EQUAL_INT(0, rt.snapshot.team_count);
+    TEST_ASSERT_EQUAL_INT(0, rt.snapshot.unit_count);
+    TEST_ASSERT_EQUAL_INT(0, rt.snapshot.gpu_count);
+    TEST_ASSERT_TRUE(strstr(rt.snapshot.host, "Demo") == nullptr);
+    TEST_ASSERT_FALSE(rt.snapshot.from_network);
+    HostNvsStore::clear_all();
+}
+
+void test_gpu_team_activity_model_and_parser() {
+    char err[96];
+    // Parser: the schema sample carries one GPU and per-team activity.
+    std::string teams_json = read_fixture("teams_temps.json", "schema/telemetry.v1.teams_temps.sample.json");
+    TelemetrySnapshot* snap = new TelemetrySnapshot();
+    TEST_ASSERT_TRUE(parse_telemetry_json(teams_json.c_str(), teams_json.size(), 1000, *snap, err, sizeof(err)));
+    TEST_ASSERT_EQUAL_UINT8(1, snap->gpu_count);
+    TEST_ASSERT_TRUE(snap->gpus[0].util_pct.valid);
+    TEST_ASSERT_TRUE(snap->gpus[0].mem_total_bytes.valid);
+    TEST_ASSERT_TRUE(snap->gpu_procs_visible);
+    TEST_ASSERT_TRUE(snap->teams[0].usage_present);
+    TEST_ASSERT_EQUAL_UINT8(3, snap->teams[0].accounts_total);
+    TEST_ASSERT_EQUAL_UINT8(2, snap->teams[0].online_count);
+    TEST_ASSERT_EQUAL_STRING("alpha1", snap->teams[0].online[0]);
+    NullableFloat pct = gpu_mem_pct(snap->gpus[0]);
+    TEST_ASSERT_TRUE(pct.valid);
+    TEST_ASSERT_TRUE(pct.value > 0.0f && pct.value < 100.0f);
+
+    // Parser rejects inconsistent or malformed activity fields.
+    const char* bad[] = {
+        "\"gpus\":[{\"index\":0,\"name\":\"G\",\"util_pct\":101,\"mem_used_bytes\":null,\"mem_total_bytes\":null,"
+        "\"power_w\":null,\"power_limit_w\":null,\"temp_c\":null,\"fan_pct\":null}]",
+        "\"gpus\":[{\"index\":0,\"name\":\"G\",\"util_pct\":1,\"mem_used_bytes\":9,\"mem_total_bytes\":8,"
+        "\"power_w\":null,\"power_limit_w\":null,\"temp_c\":null,\"fan_pct\":null}]",
+        "\"gpus\":{}",
+        "\"gpu_procs_visible\":1",
+    };
+    const std::string base =
+        "{\"schema_version\":1,\"profile\":\"local\",\"captured_at\":1785589200,\"host\":\"h\","
+        "\"uptime_s\":null,\"boot_at\":null,\"cpu\":{\"load_1m\":null,\"load_5m\":null,\"load_15m\":null,\"busy_pct\":null},"
+        "\"ram\":{\"total_bytes\":null,\"available_bytes\":null},"
+        "\"root_disk\":{\"total_bytes\":null,\"used_bytes\":null,\"available_bytes\":null},\"units\":[],";
+    {
+        std::string ok = base + "\"gpus\":[]}";
+        TEST_ASSERT_TRUE(parse_telemetry_json(ok.c_str(), ok.size(), 1000, *snap, err, sizeof(err)));
+        TEST_ASSERT_EQUAL_UINT8(0, snap->gpu_count);
+    }
+    for (const char* b : bad) {
+        std::string doc = base + b + "}";
+        TEST_ASSERT_FALSE(parse_telemetry_json(doc.c_str(), doc.size(), 1000, *snap, err, sizeof(err)));
+    }
+    const char* bad_team[] = {
+        "\"accounts_total\":5",
+        "\"accounts_total\":2,\"accounts_online\":3",
+        "\"accounts_total\":2,\"accounts_online\":1,\"online\":[\"a\",\"b\"]",
+        "\"accounts_total\":2,\"online\":[\"Bad Name\"]",
+    };
+    for (const char* b : bad_team) {
+        std::string doc = base + "\"teams\":[{\"name\":\"T\",\"port_first\":8100,\"port_last\":8199,"
+                                 "\"observed_tcp\":[],\"tcp_visibility\":\"complete\"," + b + "}]}";
+        TEST_ASSERT_FALSE(parse_telemetry_json(doc.c_str(), doc.size(), 1000, *snap, err, sizeof(err)));
+    }
+    delete snap;
+
+    // Model: demo data reports activity, so each team gains USAGE and ONLINE steps.
+    MonitorRuntime* rt = new MonitorRuntime();
+    populate_offline_demo_snapshot(rt->snapshot, 25, 0);  // inside the training burst
+    TEST_ASSERT_EQUAL_UINT8(1, rt->snapshot.gpu_count);
+    TEST_ASSERT_TRUE(rt->snapshot.gpus[0].util_pct.value > 70.0f);
+    uint64_t team_sum = rt->snapshot.gpu_other_mem_bytes.value;
+    for (uint8_t i = 0; i < rt->snapshot.team_count; ++i) team_sum += rt->snapshot.teams[i].gpu_mem_bytes.value;
+    TEST_ASSERT_TRUE(team_sum == rt->snapshot.gpus[0].mem_used_bytes.value);
+    const TeamEntry& alpha = rt->snapshot.teams[0];
+    TEST_ASSERT_EQUAL_UINT8(2, team_usage_steps(alpha));
+    TEST_ASSERT_EQUAL_UINT8(2 + 3 + 1, team_total_steps(alpha));
+    TEST_ASSERT_EQUAL_UINT8(2 + 1 + 1, team_total_steps(rt->snapshot.teams[3]));
+
+    // Serial labels follow the new step order.
+    TEST_ASSERT_TRUE(select_team_view(*rt, 0, 0));
+    Serial.tx.clear();
+    print_gpu_status(*rt);
+    TEST_ASSERT_TRUE(Serial.tx.find("[GPU] idx=0 name=Demo GPU 16G") != std::string::npos);
+    TEST_ASSERT_TRUE(Serial.tx.find("[TEAMUSE] team=0(Team Alpha) online=2/3") != std::string::npos);
+    TEST_ASSERT_TRUE(Serial.tx.find("names=rey,finn") != std::string::npos);
+
+    // GPU page views: gauges, history, VRAM diagram (+1 per extra GPU).
+    TEST_ASSERT_EQUAL_UINT8(3, gpu_view_count(rt->snapshot));
+    step_gpu_view(*rt, 1000);
+    step_gpu_view(*rt, 1100);
+    TEST_ASSERT_EQUAL_UINT8(2, rt->gpu_view);
+    step_gpu_view(*rt, 1200);
+    TEST_ASSERT_EQUAL_UINT8(0, rt->gpu_view);
+    rt->snapshot.gpu_count = 3;
+    TEST_ASSERT_EQUAL_UINT8(5, gpu_view_count(rt->snapshot));
+    rt->snapshot.gpu_count = 1;
+
+    // Host subpages now cycle info -> history chart -> power.
+    rt->host_subpage = 0;
+    step_host_view(*rt, 0);
+    step_host_view(*rt, 0);
+    step_host_view(*rt, 0);
+    TEST_ASSERT_EQUAL_UINT8(0, rt->host_subpage);
+
+    // History: distinct captures append, duplicates do not, ring wraps at HISTORY_LEN.
+    history_reset(rt->history);
+    for (uint32_t s = 0; s < HISTORY_LEN + 5; ++s) {
+        populate_offline_demo_snapshot(rt->snapshot, s, 0);
+        history_record(rt->history, rt->snapshot);
+        history_record(rt->history, rt->snapshot);  // same captured_at: ignored
+    }
+    TEST_ASSERT_EQUAL_UINT8(HISTORY_LEN, rt->history.count);
+    populate_offline_demo_snapshot(rt->snapshot, 5, 0);  // oldest retained sample is uptime 5
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, rt->snapshot.gpus[0].util_pct.value,
+                             history_at(rt->history, rt->history.gpu_util, 0));
+    populate_offline_demo_snapshot(rt->snapshot, HISTORY_LEN + 4, 0);
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, rt->snapshot.gpus[0].temp_c.value,
+                             history_at(rt->history, rt->history.gpu_temp, HISTORY_LEN - 1));
+    TEST_ASSERT_TRUE(isnan(history_at(rt->history, rt->history.gpu_util, HISTORY_LEN)));
+
+    // A snapshot without GPUs records gaps but keeps the CPU series.
+    rt->snapshot.gpu_count = 0;
+    rt->snapshot.temperatures.gpu_c = {false, 0.0f};
+    rt->snapshot.captured_at += 1;
+    history_record(rt->history, rt->snapshot);
+    TEST_ASSERT_TRUE(isnan(history_at(rt->history, rt->history.gpu_util, HISTORY_LEN - 1)));
+    TEST_ASSERT_FALSE(isnan(history_at(rt->history, rt->history.cpu_busy, HISTORY_LEN - 1)));
+
+    // Switching profiles clears the charts.
+    reset_live_capture_state(*rt);
+    TEST_ASSERT_EQUAL_UINT8(0, rt->history.count);
+    delete rt;
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_display_hal_board_mismatch_and_sprite_failure_stay_inactive);
@@ -1705,5 +1916,7 @@ int main() {
     RUN_TEST(test_optional_teams_and_temperatures_json_validation);
     RUN_TEST(test_manual_team_browsing_temperature_views_and_usb_nav);
     RUN_TEST(test_ui_typography_bounds_collisions_and_all_states);
+    RUN_TEST(test_gpu_team_activity_model_and_parser);
+    RUN_TEST(test_trusted_device_auto_unlock_and_live_boot_without_demo);
     return UNITY_END();
 }

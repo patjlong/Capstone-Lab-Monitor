@@ -20,6 +20,9 @@ Firmware can identify v1 using the integer `schema_version` and disregard unreco
 | `units` | Array | Zero to eight unit objects, in registry order. |
 | `temperatures` | Optional object | Celsius readings with keys `cpu_c` and `gpu_c`. |
 | `teams` | Optional array | Zero to eight team objects, in registry order, when the registry includes `teams`. |
+| `gpus` | Optional array | Up to four NVIDIA GPU objects, present when `nvidia-smi` listed at least one GPU. |
+| `gpu_procs_visible` | Optional boolean | Present with `gpus` or when any team lists `accounts`. `true` only when the per-process GPU listing was read. |
+| `gpu_other_mem_bytes` | Optional integer or null | Present with `gpu_procs_visible`. GPU memory held by processes whose owner is not a registered team account, or null when unknown. |
 
 ### CPU object
 
@@ -52,7 +55,35 @@ The values are in Celsius. The collector accepts readings from −40 to 150 °C 
 
 These observations use the same namespace and TCP tables as unit telemetry. Range assignments carry no socket ownership evidence. Docker Compose can publish a port through NAT without a host-visible LISTEN socket. An empty run list or an omitted port gives no evidence of published mappings, app readiness or reachability. A collector running inside a container or WSL reports its own network namespace.
 
-If the payload would exceed 8192 bytes, the collector keeps every team assignment and all existing v1 fields. It trims the highest run from the team with the most remaining runs, using registry order to break ties, and repeats until the payload fits. Each affected team reports `partial`. With partial coverage, an observed run is positive evidence and unlisted slots are unknown.
+If the payload would exceed 8192 bytes, the collector keeps every team assignment and all existing v1 fields. It trims the highest run from the team with the most remaining runs, using registry order to break ties, and repeats until the payload fits. Each affected team reports `partial`. If it still does not fit, it removes names from the longest `online` list (the counts stay), then GPUs after the first. With partial coverage, an observed run is positive evidence and unlisted slots are unknown.
+
+### GPU object
+
+| Key | Type | Value and source |
+| --- | --- | --- |
+| `index` | Integer | `nvidia-smi` GPU index, `0` to `15`. |
+| `name` | String | Product name, 1 to 32 printable ASCII characters. |
+| `util_pct`, `fan_pct` | Number or null | Percent, `0` to `100`. |
+| `mem_used_bytes`, `mem_total_bytes` | Integer or null | Device memory, converted from MiB. |
+| `power_w`, `power_limit_w` | Number or null | Board power draw and enforced limit in watts. |
+| `temp_c` | Number or null | Core temperature in Celsius, −40 to 150. |
+
+The collector runs two fixed queries, `--query-gpu=index,name,utilization.gpu,memory.used,memory.total,power.draw,power.limit,temperature.gpu,fan.speed` and, only when a team lists `accounts`, `--query-compute-apps=pid,used_memory`, each bounded to 4096 bytes and 3 seconds. It does not run as root. `[N/A]` and `[Not Supported]` become null. When the GPU query succeeds and no GPU hwmon reading exists, `temperatures.gpu_c` is the highest `temp_c` from the same query.
+
+### Team activity fields
+
+A registry team may list `"accounts"`: up to four Linux usernames (`[a-z_][a-z0-9_-]{0,31}`), unique across teams. Those teams add:
+
+| Key | Type | Value and source |
+| --- | --- | --- |
+| `accounts_total` | Integer | Number of registry accounts, `0` to `4`. |
+| `accounts_online` | Integer or null | Accounts with at least one login session. Null when neither utmp nor logind session state is readable. |
+| `online` | Array | Those usernames, in registry order. Empty when none or unknown. |
+| `sessions` | Integer or null | Per account, the larger of its login records (`USER_PROCESS` records in `/var/run/utmp`, or live `CLASS=user` logind sessions in `/run/systemd/sessions` where utmp no longer exists) and its user-owned `sshd: <user>@…` session processes, summed over the team's accounts. |
+| `gpu_procs` | Integer or null | GPU compute processes owned by the team's accounts. Null when `gpu_procs_visible` is false. |
+| `gpu_mem_bytes` | Integer or null | Their summed GPU memory. Null when unknown for any of them. |
+
+Ownership is the real UID in `/proc/<pid>/status`, resolved to a username on the server. A process the collector cannot read counts toward `gpu_other_mem_bytes`. Sessions come from local login records only; remote hosts and addresses are never read into the snapshot. Non-interactive SSH, such as VS Code Remote-SSH, has no utmp record, so the collector also counts each user-owned `sshd: <user>@…` (or `sshd-session:`) process whose title names a registry account; the root-owned privileged monitor is ignored. Login records decide observability. Newer distributions such as Ubuntu 25.04+ no longer write utmp, so when utmp is absent the collector reads systemd-logind's world-readable session files instead, counting `CLASS=user` sessions that are not closing (the per-user `systemd --user` manager is not a login). When neither source is readable, every session field is null. A collector in a container or WSL sees its own utmp, process and GPU namespace.
 
 ### Unit object
 

@@ -10,7 +10,7 @@
 #define F(x) x
 
 #ifndef FW_VERSION
-#define FW_VERSION "1.0.0"
+#define FW_VERSION "1.2.0"
 #endif
 
 class String {

@@ -33,6 +33,7 @@ constexpr size_t HEADER_LEN = SALT_LEN + IV_LEN + TAG_LEN;
 constexpr size_t PIN_HDR_LEN = 16 + 32;  // salt(16) || hash(32)
 constexpr uint32_t PBKDF2_ITERS = 10000;
 constexpr const char* VAULT_KDF_DOMAIN = "LLM-VAULT-V2:";
+constexpr const char* AUTO_PIN_KEY = "auto_pin";  // trusted-device mode only
 
 void make_hdr_key(uint8_t slot, char* out, size_t out_sz) {
     snprintf(out, out_sz, "hdr_%u", static_cast<unsigned>(slot & 1));
@@ -206,9 +207,79 @@ bool CredVault::begin() {
         if (prefs.isKey("pin_salt")) prefs.remove("pin_salt");
         if (prefs.isKey("pin_hash")) prefs.remove("pin_hash");
         if (prefs.isKey("active_slot")) prefs.remove("active_slot");
+        if (prefs.isKey(AUTO_PIN_KEY)) prefs.remove(AUTO_PIN_KEY);
     }
+
+    char auto_pin[MAX_VAULT_PASSPHRASE_LEN + 1] = {0};
+    bool have_auto = pin_configured_ && prefs.isKey(AUTO_PIN_KEY) &&
+                     prefs.getString(AUTO_PIN_KEY, auto_pin, sizeof(auto_pin)) > 0;
     prefs.end();
+
+    trusted_device_ = false;
+    if (have_auto && unlock_with_pin(auto_pin)) {
+        trusted_device_ = true;
+    }
+    secure_zero(auto_pin, sizeof(auto_pin));
     return true;
+}
+
+bool CredVault::trust_device(const char* current_passphrase, RoomProfileMeta profiles[NUM_ROOM_PROFILES], char* err_out, size_t err_len) {
+    static const char ALPHABET[] = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    constexpr size_t ALPHA_N = sizeof(ALPHABET) - 1;  // 57
+    constexpr size_t GEN_LEN = 40;                    // ~233 bits
+    char fresh[GEN_LEN + 1] = {0};
+    for (size_t i = 0; i < GEN_LEN;) {
+        uint8_t b = 0;
+        esp_fill_random(&b, 1);
+        if (b < (256 / ALPHA_N) * ALPHA_N) {  // rejection sampling: no modulo bias
+            fresh[i++] = ALPHABET[b % ALPHA_N];
+        }
+    }
+
+    bool ok;
+    if (pin_configured_) {
+        if (!current_passphrase || current_passphrase[0] == '\0') {
+            if (trusted_device_ && unlocked_) {
+                // Already trusted and auto-unlocked: rotate using the stored passphrase.
+                char cur[sizeof(active_pin_)];
+                snprintf(cur, sizeof(cur), "%s", active_pin_);
+                ok = change_vault_pin(cur, fresh, err_out, err_len);
+                secure_zero(cur, sizeof(cur));
+            } else {
+                if (err_out && err_len) snprintf(err_out, err_len, "Passphrase set; use 'vault trust-device CONFIRM <current>'");
+                secure_zero(fresh, sizeof(fresh));
+                return false;
+            }
+        } else {
+            ok = change_vault_pin(current_passphrase, fresh, err_out, err_len);
+        }
+    } else {
+        ok = set_vault_pin(fresh, profiles, err_out, err_len);
+    }
+    if (ok) {
+        Preferences prefs;
+        ok = prefs.begin(NS_VAULT, false) && prefs.putString(AUTO_PIN_KEY, fresh) > 0;
+        prefs.end();
+        if (!ok && err_out && err_len) {
+            snprintf(err_out, err_len, "Vault re-keyed but auto-unlock save failed; vault stays unlocked until reboot");
+        }
+    }
+    if (ok) {
+        // Make sure the RAM copy matches what boot will read back.
+        unlock_with_pin(fresh);
+        trusted_device_ = true;
+    }
+    secure_zero(fresh, sizeof(fresh));
+    return ok;
+}
+
+bool CredVault::untrust_device() {
+    Preferences prefs;
+    if (!prefs.begin(NS_VAULT, false)) return false;
+    bool ok = !prefs.isKey(AUTO_PIN_KEY) || prefs.remove(AUTO_PIN_KEY);
+    prefs.end();
+    if (ok) trusted_device_ = false;
+    return ok;
 }
 
 bool CredVault::derive_key_for_pin(const char* pin, const uint8_t salt[16], uint8_t out_key[32]) {
@@ -749,6 +820,7 @@ bool CredVault::wipe_secrets_only() {
     clear_ram_secrets();
     secure_zero(active_pin_, sizeof(active_pin_));
     pin_configured_ = false;
+    trusted_device_ = false;
     unlocked_ = false;
     active_slot_ = 0;
     return true;
